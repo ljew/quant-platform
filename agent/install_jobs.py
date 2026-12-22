@@ -52,6 +52,11 @@ def plist(job: str, spec: dict) -> str:
     <string>{job}</string>
   </array>
   <key>WorkingDirectory</key><string>{AGENT_DIR.parent}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{Path.home() / '.local' / 'bin'}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <array>
 {weekdays}  </array>

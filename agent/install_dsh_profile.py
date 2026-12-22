@@ -46,7 +46,37 @@ CARRY = ("ui-settings-general", "llm-pi-ai")
 
 
 def deepseek_key() -> str | None:
-    """从平台库取 DeepSeek 的 key（优先 is_default，其次 id 最小的那条）。"""
+    """取 DeepSeek 的 key：先走平台 HTTP 接口，再退回直读库。
+
+    🔴 2026-12-07 修：原先只直读 `ROOT/data/quant_dev.db`，但库在 11-17 已经搬到
+    named volume `/dbdata`（容器内），宿主的 `data/quant_dev.db` 是 11-27 的旧文件，
+    里面根本没有 llm_providers 表 → 每次跑都报「没取到 key」，靠旧凭据文件兜着，
+    哪天真要换 key 就写不进去。
+    走 HTTP 与 quant-mcp 同一套纪律：不碰库、不走代理。
+    """
+    # 平台 HTTP 接口只给掩码（api_key_masked + has_key），明文取不到 —— 这是对的，
+    # 所以明文只能在容器里读。库在 named volume `/dbdata`，宿主没有。
+    import subprocess
+
+    sql = ("select api_key from llm_providers where api_key is not null"
+           " and trim(api_key)<>'' and (lower(coalesce(vendor,'')) like '%deepseek%'"
+           " or lower(coalesce(name,'')) like '%deepseek%')"
+           " order by is_default desc, id limit 1")
+    try:
+        out = subprocess.run(
+            ["docker", "exec", "quant-backend", "python3", "-c",
+             "import sqlite3;con=sqlite3.connect('file:/dbdata/quant_dev.db?mode=ro',uri=True);"
+             f"r=con.execute({sql!r}).fetchone();print(r[0] if r and r[0] else '')"],
+            capture_output=True, text=True, timeout=20,
+        )
+        key = (out.stdout or "").strip()
+        if key:
+            return key
+        if out.returncode != 0:
+            print(f"⚠️  容器内读 llm_providers 失败：{(out.stderr or '').strip()[:120]}")
+    except Exception as exc:  # noqa: BLE001 — 容器没起也要能继续装
+        print(f"⚠️  docker exec 取 DeepSeek key 失败：{type(exc).__name__} {exc}")
+
     if not DB.exists():
         return None
     import sqlite3

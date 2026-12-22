@@ -81,6 +81,9 @@ services:
       # ./data 继续 bind：parquet/csv/reports/backups/wechat 这些要能直接在
       # 宿主机看和清理，而且它们不是 SQLite，不受 WAL 那个问题影响。
       - ./data:/data
+      # Horizon 新闻雷达的 run 产物（只读）：独立服务写在 vendor/horizon/data/mcp-runs，
+      # 平台页面只展示不写，ro 守住隔离边界。目录不存在时先 mkdir 避免挂载成文件。
+      - ./vendor/horizon/data/mcp-runs:/data/horizon-runs:ro
       - ./config:/app/config        # 数据源配置（改 sources.yaml 无需重建镜像）
       # 代码热挂载（2026-11-02 加入）：集成新策略时避免每次 docker compose build。
       # 代价是改代码即时生效、没有 review 环节 —— 语法错误会让容器起不来，

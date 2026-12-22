@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import subprocess
 
 from app.core.subproc import run_with_timeout
@@ -123,6 +124,57 @@ def _run(run_id: int) -> None:
         db.close()
 
 
+def _wait_sqlite_writable(db: Session, run_id: int,
+                          timeout_sec: int = 600, retry_sec: int = 5) -> bool:
+    """等主库写锁真正可用（BEGIN IMMEDIATE 实测），避免撞上"标记成功但锁未释放"。
+
+    2026-12-01 编排 #336 FAILED 的直接原因：ETL #2459 的 sync_duckdb 跑了 61 分钟，
+    结束时虽把 run 标成 SUCCESS，但 SQLite 写锁残留；编排紧跟着起子进程写库时
+    database is locked → rc=1 → 整条编排挂掉、信号断供一天。run 表状态是异步信号，
+    这里用真实事务探测兜底。
+
+    返回 True=锁可用；False=超时仍拿不到（调用方记 warn 后继续，由子进程自身
+    busy_timeout 再兜一层，不能无限等下去把编排卡死）。
+    """
+    from app.config import DUCKDB_PATH
+
+    db_path = Path(DUCKDB_PATH).parent / "quant_dev.db"
+    if not db_path.exists():
+        return True  # 非 SQLite 部署（如 Postgres）或路径不可见，不挡路
+    t0 = time.time()
+    waited = 0
+    while True:
+        con = None
+        try:
+            con = sqlite3.connect(str(db_path), timeout=2)
+            con.execute("BEGIN IMMEDIATE")
+            con.rollback()  # 立刻释放，探测本身不持锁
+            con.close()
+            if waited > 10:
+                _event(db, run_id, "data",
+                       f"SQLite 写锁就绪（等待 {waited:.0f}s）",
+                       step="data", status="ok")
+                db.commit()
+            return True
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                logger.debug("写锁探测异常（非锁冲突），放行：%s", exc)
+                return True
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("写锁探测跳过：%s", exc)
+            return True
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        waited = time.time() - t0
+        if waited >= timeout_sec:
+            return False
+        time.sleep(retry_sec)
+
+
 def _step_data(db: Session, run_id: int) -> None:
     """数据采集与处理：子进程跑完整 datahub 管道（采集→清洗→因子→DuckDB 同步）。"""
     # 后端根目录按**本文件位置**推导，不能用 BASE_DIR/"backend"：
@@ -156,6 +208,17 @@ def _step_data(db: Session, run_id: int) -> None:
             db.commit()
     except Exception as e:  # noqa: BLE001
         logger.debug("ETL 互斥检查跳过：%s", e)
+
+    # ⚠️ 光查 run 表状态不够（2026-12-01 事故）：ETL #2459 跑了 97 分钟，
+    # 标记 SUCCESS 后子进程尚未彻底退出、SQLite 写锁仍残留；编排 #2460 在它
+    # 结束后 25 秒起子进程，撞 database is locked → rc=1 → 编排 FAILED、信号断供。
+    # 这里直接对主库做一次真实 BEGIN IMMEDIATE 探测，拿不到就退避重试，
+    # 而不是信任「标记 SUCCESS」这种可能滞后的信号。
+    if not _wait_sqlite_writable(db, run_id):
+        _event(db, run_id, "data",
+               "SQLite 写锁等待超时（10 分钟），仍尝试管道（有自身 busy_timeout 兜底）",
+               step="data", status="warn", level="warn")
+        db.commit()
 
     code = ("from app.datahub.runner import run_pipeline;"
             "import sys; sys.stdout.flush();"
@@ -632,9 +695,13 @@ def _finish(db: Session, run_id: int, status: str, error: str | None) -> None:
                       message=f"流水线结束：{status}" + (f"（{error}）" if error else ""),
                       status="ok" if status == "SUCCESS" else "fail",
                       level="info" if status == "SUCCESS" else "error"))
-    db.commit()
-    STATE.update(running=False, step=None,
-                 finished_at=datetime.now().isoformat(timespec="seconds"))
+    try:
+        db.commit()
+    finally:
+        # 🔴 无论 commit 成败都必须释放内存 running：一旦漏掉，STATE.running 永真，
+        # 后续所有编排都会被「已有流水线在跑」永久拒绝（实测卡死到重启）。
+        STATE.update(running=False, step=None,
+                     finished_at=datetime.now().isoformat(timespec="seconds"))
 
 
 # ────────────────────────── 每日定时（17:30，交易日）──────────────────────────

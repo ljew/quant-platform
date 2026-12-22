@@ -12,8 +12,10 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 _RANK = {OK: 0, WARN: 1, FAIL: 2}
+
+# 微信读书凭证探测缓存：probe() 要打两次外网，体检频率远高于凭证变化频率。
+_WECHAT_PROBE_TTL = 1800  # 30 分钟
+_WECHAT_PROBE_CACHE: dict = {"at": 0.0, "result": None}
 
 
 def _worst(statuses: list[str]) -> str:
@@ -95,6 +101,27 @@ def _etl_lag_status(fin: datetime | None, now: datetime,
     if fin >= exp_utc:
         return OK, ""
     return WARN, f"（应于 {exp:%m-%d %H:%M} 后完成，仍停在更早）"
+
+
+def _tsp_expected_date(now: datetime) -> date | None:
+    """TSP 全市场分钟「此刻本应已同步」的最新交易日。
+
+    分钟同步工作日 20:15 才启动（实测 20:37~20:47 完成），21:30 前仍按上一交易日要求；
+    与 selfcheck._expected_data_date（19:00 ETL 口径）分开算，否则每天 19:00~20:45 误报 WARN。
+    """
+    from app.core.trading_calendar import is_trading_day
+
+    check_today = (now.hour, now.minute) >= (21, 30)
+    d = now.date() if check_today else now.date() - timedelta(days=1)
+    for _ in range(12):
+        try:
+            if is_trading_day(d):
+                return d
+        except Exception:  # noqa: BLE001
+            if d.weekday() < 5:
+                return d
+        d -= timedelta(days=1)
+    return None
 
 
 # ── 1. 调度层 ──────────────────────────────────────────────
@@ -190,10 +217,25 @@ def _check_scheduler(db) -> dict[str, Any]:
         else:
             newest = max(reps, key=lambda p: p.stat().st_mtime)
             age_h = (datetime.now().timestamp() - newest.stat().st_mtime) / 3600
-            # 40h ≈ 漏掉一晚；72h ≈ 连漏两晚
-            st = OK if age_h <= 40 else (WARN if age_h <= 72 else FAIL)
+            # 2026-12-07：原先固定 40h/72h，周五跑完后整个周末都 WARN（12-05~12-06），
+            # 周一白天还要再 WARN 半天 —— 策略验证每晚 20:05 跑（含周末），但报告只在
+            # 有新数据时才更新。改成「报告日期不落后于上一个交易日」+ 交易日兜底：
+            # 交易日当天 20:05 后应更新；跨周末不再误报。
+            try:
+                from app.services.selfcheck import _expected_data_date
+
+                rep_day = datetime.fromtimestamp(newest.stat().st_mtime).date()
+                exp = _expected_data_date()
+                fresh = exp is not None and rep_day >= exp
+            except Exception:  # noqa: BLE001
+                fresh = age_h <= 40
+            if fresh:
+                st = OK
+            else:
+                st = WARN if age_h <= 72 else FAIL
             items.append(_item("策略验证", st,
-                               f"{newest.name} · {age_h:.1f} 小时前更新"))
+                               f"{newest.name} · {age_h:.1f} 小时前更新"
+                               + ("" if fresh else " · 落后于上一个交易日")))
     except Exception as e:  # noqa: BLE001
         items.append(_item("策略验证", WARN, f"读取失败 {type(e).__name__}"))
 
@@ -220,9 +262,21 @@ def _check_orchestrator(db) -> dict[str, Any]:
             .limit(1)
         ).scalar_one_or_none()
         if run:
-            bad = run.status not in ("SUCCESS", "FAILED")
-            items.append(_item("最近 run", WARN if bad else OK,
-                               f"#{run.id} {run.status} · 数据日 {run.data_date or '—'}"))
+            # 2026-12-01 事故：编排 #336 FAILED（数据管道撞 SQLite 写锁），
+            # 但这里把 FAILED 当正常状态 → watchdog 无告警、健康分 100，
+            # 信号断供一天没人知道。失败必须报，但只报「近 18 小时内」的：
+            # 编排 17:30 跑，隔夜到次日上午仍该关注；更早的历史失败不反复告警。
+            if run.status == "FAILED":
+                fin = run.finished_at or run.started_at
+                hours = (datetime.now() - fin).total_seconds() / 3600 if fin else 999
+                st = FAIL if hours <= 18 else OK
+                items.append(_item("最近 run", st,
+                                   f"#{run.id} FAILED · {hours:.1f} 小时前 · 数据日 {run.data_date or '—'}"
+                                   + ("（需排查）" if st == FAIL else "（历史失败，已忽略）")))
+            else:
+                bad = run.status not in ("SUCCESS", "RUNNING")
+                items.append(_item("最近 run", WARN if bad else OK,
+                                   f"#{run.id} {run.status} · 数据日 {run.data_date or '—'}"))
             # 耗时用事件时间（不受历史 started_at 时区 bug 影响）
             span = db.execute(
                 select(func.min(AgentEvent.created_at), func.max(AgentEvent.created_at))
@@ -298,7 +352,7 @@ def _check_research(db) -> dict[str, Any]:
 
 
 # ── 5. 运行时（磁盘 / 库可用性 / 采集新鲜度）──────────────
-def _check_runtime(db) -> dict[str, Any]:
+def _check_runtime(db, fresh: bool = False) -> dict[str, Any]:
     """补上最容易「悄悄坏掉」的三项：磁盘满、SQLite 打不开、采集静默停摆。
 
     为什么不查 quick_check：主库 5GB，全表校验要几十秒且每次体检都跑，
@@ -352,17 +406,137 @@ def _check_runtime(db) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
 
+    # 4) 微信读书凭证真实性（2026-11-27 补）。
+    #    ⚠️ 不能只看「采集新鲜度」：cookie 会**半失效** —— cover 列表接口 200 通，
+    #    content 正文接口 -2012，采集脚本报「已最新 7 / 失败 0」后在第 8 个号静默挂掉。
+    #    更坑的是 06:00 那个「续期」脚本只刷首页 skey 的 expires、状态天天报 OK，
+    #    正文接口照样失效 —— 假绿。这里直接调 probe() 实测正文接口，失效即 FAIL，
+    #    自动进 watchdog 指纹 → 邮件告警 + 恢复通知。
+    #    缓存 30 分钟：probe 要打两次外网，看门狗每 10 分钟体检一次，不能每次都打。
+    #
+    #    🔴 2026-12-11 更正：-2012 的根因**不是**「会话过期只能重新扫码」，而是
+    #    `/api/user/config` 会 Set-Cookie 轮换 skey，裸 HTTP 拼 Cookie 头把这个
+    #    Set-Cookie 丢了 → 永远拿作废的旧 skey。probe() 和采集脚本都已改成 cookie jar
+    #    + 预热，现在这一项 FAIL 才真的意味着要重新扫码（此前 11-28 起误报了 3 周）。
+    try:
+        from app.services.wechat_auth import probe as _wechat_probe
+
+        now_ts = datetime.now().timestamp()
+        cached = _WECHAT_PROBE_CACHE
+        # fresh=True：调用方明确要「现在到底行不行」，绕过 30 分钟缓存重新打一次外网。
+        # 2026-12-07 加：智能体和页面拿到的都是缓存结论，扫码修好后仍被告知 FAIL，
+        # 而它不知道自己看的是 27 分钟前的快照 —— 与其解释缓存，不如给一条要真值的路。
+        if (not fresh and cached["at"] and now_ts - cached["at"] < _WECHAT_PROBE_TTL
+                and cached["result"] is not None):
+            pr = cached["result"]
+            stale = now_ts - cached["at"]
+        else:
+            pr = _wechat_probe()
+            _WECHAT_PROBE_CACHE.update(at=now_ts, result=pr)
+            stale = 0
+        if pr.get("ok"):
+            items.append(_item("微信读书凭证", OK, pr.get("reason", "有效")))
+        else:
+            code = pr.get("code")
+            reason = pr.get("reason", "未知")
+            # -2010/-2011/-2012 = 登录态失效；其余（网络/限流）降级 WARN，别把
+            # 一次网络抖动报成「要重新扫码」——那会制造狼来了。
+            s = FAIL if code in (-2010, -2011, -2012) else WARN
+            detail = f"{reason}（code={code}）" if code else reason
+            if stale:
+                detail += f" · 缓存 {stale / 60:.0f} 分钟前"
+            items.append(_item("微信读书凭证", s, detail))
+    except Exception as e:  # noqa: BLE001
+        items.append(_item("微信读书凭证", WARN, f"探测失败 {type(e).__name__}"))
+
+    # 5) TSP 全市场分钟同步（2026-12-22 纳入看门狗）
+    #    链路：launchd 工作日 20:15 → sync_tsp_minute.sh → TSP /api/kline/sync_minute
+    #    → tushare_bridge(3099) → tsp-data/kline_minute/date=YYYY-MM-DD。
+    #    该任务在宿主机跑、容器看不到 tsp-data，由脚本写状态文件 data/state/tsp_minute_sync.json；
+    #    失败/漏跑若不报，会重演「12-15~12-16 两天分钟没落盘而无人知晓」。
+    try:
+        from app.config import DATA_DIR
+
+        p = Path(DATA_DIR) / "state" / "tsp_minute_sync.json"
+        if not p.exists():
+            items.append(_item("TSP 分钟同步", WARN, "无状态文件（工作日 20:15 应自动同步）"))
+        else:
+            st_obj = json.loads(p.read_text(encoding="utf-8"))
+            status = str(st_obj.get("status") or "")
+            run_date_s = str(st_obj.get("run_date") or "")
+            err = str(st_obj.get("error") or "")[:60]
+            run_date = date.fromisoformat(run_date_s) if run_date_s else None
+            exp = _tsp_expected_date(datetime.now())
+            lag = (exp - run_date).days if (exp and run_date and run_date < exp) else 0
+            if status != "succeeded":
+                s = FAIL if lag > 2 else WARN
+                items.append(_item("TSP 分钟同步", s,
+                                   f"最近一次 {run_date_s or '?'} {status or '未知'}"
+                                   + (f" · {err}" if err else "")))
+            elif exp is None:
+                items.append(_item("TSP 分钟同步", WARN, f"{run_date_s} 成功 · 算不出应到日期"))
+            else:
+                s = OK if lag <= 0 else (WARN if lag <= 3 else FAIL)
+                items.append(_item("TSP 分钟同步", s,
+                                   f"{run_date_s} 已同步（job {str(st_obj.get('job_id') or '')[:8]}）"
+                                   + ("" if lag <= 0 else f" · 落后 {lag} 天（应到 {exp}）")))
+    except Exception as e:  # noqa: BLE001
+        items.append(_item("TSP 分钟同步", WARN, f"读取失败 {type(e).__name__}"))
+
+    # 6) Horizon 新闻雷达（2026-12-22 纳入看门狗）
+    #    每日 20:55 launchd（scripts/horizon_daily.sh）跑 run_pipeline，
+    #    产物写 vendor/horizon/data/mcp-runs/run-<UTC>Z-xxxx，容器只读挂载 /data/horizon-runs。
+    #    这里只读目录：最近一次 run 是否产出日报、距今多久。失败/停更要能自动告警。
+    try:
+        runs_dir = Path("/data/horizon-runs")
+        if not runs_dir.is_dir():
+            runs_dir = Path(__file__).resolve().parents[3] / "vendor" / "horizon" / "data" / "mcp-runs"
+        runs = sorted(d for d in runs_dir.iterdir() if d.is_dir() and d.name.startswith("run-"))
+        if not runs:
+            items.append(_item("Horizon 雷达", WARN, "尚无 run（每日 20:55 应自动跑）"))
+        else:
+            latest = runs[-1]
+            m = re.match(r"run-(\d{8})T(\d{6})Z", latest.name)
+            if m:
+                created = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+            else:
+                created = datetime.fromtimestamp(latest.stat().st_mtime, tz=timezone.utc)
+            age_h = (datetime.now(timezone.utc) - created).total_seconds() / 3600
+            meta: dict = {}
+            try:
+                meta = json.loads((latest / "meta.json").read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                pass
+            fs = meta.get("fetch_status")
+            has_summary = (latest / "summary-zh.md").is_file()
+            if (not has_summary) or fs in ("failure", "not_attempted"):
+                s = WARN
+                detail = f"{latest.name} 未产出日报（fetch_status={fs}）"
+            else:
+                s = OK if age_h <= 26 else (WARN if age_h <= 50 else FAIL)
+                detail = (f"{latest.name} · {age_h:.1f} 小时前 · 抓 {meta.get('raw_count')} / "
+                          f"过阈 {meta.get('filtered_count')}")
+                if s != OK:
+                    detail += "（应每日 20:55 跑）"
+            items.append(_item("Horizon 雷达", s, detail))
+    except Exception as e:  # noqa: BLE001
+        items.append(_item("Horizon 雷达", WARN, f"读取失败 {type(e).__name__}"))
+
     return {"key": "runtime", "name": "运行时", "status": _worst([i["status"] for i in items]), "items": items}
 
 
-def framework_health(db) -> dict[str, Any]:
-    """五层体检总入口。返回 {checked_at, worst, layers:[...]}"""
+def framework_health(db, fresh: bool = False) -> dict[str, Any]:
+    """五层体检总入口。返回 {checked_at, worst, layers:[...]}
+
+    fresh=True 会绕过「微信读书凭证」项的 30 分钟缓存重新实测（要打两次外网，
+    约 1 秒）。默认仍走缓存 —— 看门狗每 10 分钟体检一次，不能每次都打外网。
+    """
     layers = [
         _check_scheduler(db),
         _check_orchestrator(db),
         _check_data(),
         _check_research(db),
-        _check_runtime(db),
+        _check_runtime(db, fresh=fresh),
     ]
     return {
         "checked_at": datetime.now().isoformat(timespec="seconds"),

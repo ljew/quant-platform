@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, AssetsReport, AssetItem, CoverageBlock, FundPipelineStatus, HealthRuleRow, HealthReport, LineageReport } from "../api/client";
 import { Badge, Card, PageHeader } from "../components/ui";
+import { LineageDetail } from "../components/LineageDetail";
+import { SchemaBrowser } from "../components/SchemaBrowser";
 import { useTheme, ThemeColors } from "../theme";
 
 /** 数据管道页：数据资产 → 源头 → 血缘 → 处理步骤 → 任务执行 → 健康度。 */
@@ -62,11 +64,11 @@ export default function DataPipelinePage() {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
   const [editTh, setEditTh] = useState("");
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
-    "行情": true, "因子": true, "文本": true, "元数据": false,
-  });
   const [repair, setRepair] = useState<RepairState | null>(null);
   const [repairBusy, setRepairBusy] = useState(false);
+  // 下钻状态：全貌常驻顶部，下方按「资产/血缘/执行」分层查看
+  const [drill, setDrill] = useState<"assets" | "lineage" | "ops" | "model">("assets");
+  const [selectedGroup, setSelectedGroup] = useState("行情");
 
   const refresh = useCallback(async () => {
     try {
@@ -132,12 +134,26 @@ export default function DataPipelinePage() {
   const sum = assets?.summary;
   // 异常项数：warn/stale/empty 数据集 + 覆盖残缺的交易日
   const nBad = sum ? (sum.n_stale || 0) + (sum.n_warn || 0) + (sum.n_empty || 0) + (sum.n_partial_days || 0) : 0;
+  const curGroup = assets?.groups.find((g) => g.key === selectedGroup) || assets?.groups[0];
+  // 点击全貌里的层/组 → 下钻到对应视图
+  const drillGroup = (key: string) => { setSelectedGroup(key); setDrill("assets"); };
+  const drillLayer = (target: "assets" | "lineage" | "ops" | "model", group?: string) => {
+    if (group) setSelectedGroup(group);
+    setDrill(target);
+  };
+
+  const NAV: { key: "assets" | "lineage" | "ops" | "model"; label: string; hint: string }[] = [
+    { key: "assets", label: "资产明细", hint: "库里实际存了什么：15 个数据集 / 4 个资产组" },
+    { key: "lineage", label: "数据血缘", hint: "逐节点追溯：源 → 文件 → 步骤 → 表，点开看上下游与文件清单" },
+    { key: "model", label: "数据模型", hint: "Medallion 分层与目录位置；SQLite/DuckDB 表结构可展开看样本" },
+    { key: "ops", label: "执行与运行", hint: "流水线步骤 / 基金 / 运行历史 / 规则" },
+  ];
 
   return (
     <div style={{ maxWidth: 1320, margin: "0 auto" }}>
       <PageHeader
         title="数据管道"
-        desc="今日流水线 · 资产与血缘 · 数据源头 · 基金管道 · 运行历史（健康度已独立成页，见「数据健康」）"
+        desc="先看全貌，再逐层下钻：资产明细 · 数据血缘 · 数据模型（表可打开） · 执行与运行（健康度独立成页，见「数据健康」）"
         actions={
           <>
             <button
@@ -253,307 +269,379 @@ export default function DataPipelinePage() {
         </div>
       )}
 
-      {/* —— ④ 处理步骤流水线 —— */}
-      <Card title="① 今日流水线（8 步 · ●成功 ○未跑 ✕失败）" colors={colors} style={{ marginTop: 14 }} pad={0}>
-        {lin.steps.map((s) => (
-          <div
-            key={s.name}
-            style={{
-              display: "flex", alignItems: "center", gap: 12, padding: "7px 16px",
-              borderBottom: `1px solid ${colors.border}`,
-            }}
-          >
-            <span className="num" style={{ width: 24, color: colors.muted, fontSize: 12 }}>{s.order}</span>
-            <span style={{ width: 14, color: statusColor(s.status, colors), fontSize: 12 }}>
-              {s.status === "OK" ? "●" : s.status === "FAIL" ? "✕" : "○"}
-            </span>
-            <span style={{ width: 190, fontSize: 12.5, fontFamily: "ui-monospace,Menlo,monospace" }}>{s.name}</span>
-            <span style={{ flex: 1, fontSize: 11.5, color: colors.muted }}>
-              {STEP_DESC[s.name] || "—"}
-            </span>
-            <span className="num" style={{ fontSize: 11.5, color: colors.muted, width: 78, textAlign: "right" }}>
-              {s.rows > 0 ? `+${s.rows.toLocaleString()} 行` : "无新增"}
-            </span>
-            <span className="num" style={{ fontSize: 11.5, color: colors.muted, width: 42, textAlign: "right" }}>
-              {s.duration_sec}s
-            </span>
+      {/* ===== 第 1 层：数据资产全貌（常驻，点击下钻） ===== */}
+      <Card
+        title="数据资产全貌"
+        colors={colors}
+        extra={<span style={{ fontSize: 11.5, color: colors.muted }}>
+          全链路一览 · 点击任意层或资产组下钻 ↓
+        </span>}
+      >
+        <MedallionTopology lin={lin} assets={assets} colors={colors} onPick={drillLayer} />
+        <div style={{ marginTop: 14, borderTop: `1px solid ${colors.border}`, paddingTop: 12 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 9 }}>
+            按资产组查看（点击卡片 → 下方「资产明细」）
           </div>
-        ))}
-      </Card>
-
-      {/* —— ① 数据资产清单 —— */}
-      {assets && (
-        <Card
-          title="② 数据资产与血缘"
-          colors={colors}
-          extra={<span style={{ fontSize: 11.5, color: colors.muted }}>
-            共 {sum?.n_total} 个数据集 · 统计于 {assets.generated_at?.slice(11, 19)}
-          </span>}
-        >
-          {assets.groups.map((g) => {
-            const open = openGroups[g.key] ?? false;
-            return (
-              <div key={g.key} style={{ marginBottom: 10, border: `1px solid ${colors.border}`, borderRadius: 9, overflow: "hidden" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 10 }}>
+            {(assets?.groups || []).map((g) => {
+              const active = g.key === selectedGroup && drill === "assets";
+              const bad = g.bad || 0;
+              const tone = bad > 0 ? colors.up : colors.down;
+              return (
                 <div
-                  onClick={() => setOpenGroups({ ...openGroups, [g.key]: !open })}
+                  key={g.key}
+                  onClick={() => drillGroup(g.key)}
                   style={{
-                    display: "flex", alignItems: "center", gap: 9, padding: "8px 12px",
-                    background: colors.tableStripe, cursor: "pointer",
+                    padding: "11px 13px", borderRadius: 9, cursor: "pointer",
+                    background: colors.tableStripe,
+                    border: `1.5px solid ${active ? colors.accent : bad > 0 ? `${colors.up}66` : colors.border}`,
+                    boxShadow: active ? `0 0 0 2px ${colors.accent}22` : "none",
                   }}
                 >
-                  <span style={{ fontSize: 11, color: colors.muted }}>{open ? "▼" : "▶"}</span>
-                  <b style={{ fontSize: 13 }}>{g.label}</b>
-                  <span style={{ fontSize: 11.5, color: colors.muted }}>{g.desc}</span>
-                  <span style={{ flex: 1 }} />
-                  <span className="num" style={{ fontSize: 11.5, color: colors.muted }}>{fmtRows(g.rows)} 行</span>
-                  <Badge
-                    text={g.bad ? `${g.bad} 项需注意` : "正常"}
-                    color={g.bad ? colors.up : colors.down}
-                    soft
-                  />
+                  <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: 4, background: tone }} />
+                    <b style={{ fontSize: 13 }}>{g.label}</b>
+                    <span style={{ flex: 1 }} />
+                    <Badge text={bad > 0 ? `${bad} 项异常` : "正常"} color={tone} soft />
+                  </div>
+                  <div style={{ fontSize: 11, color: colors.muted, marginTop: 5, lineHeight: 1.5 }}>{g.desc}</div>
+                  <div style={{ display: "flex", gap: 12, marginTop: 8, fontSize: 11.5, color: colors.muted }}>
+                    <span>{g.items.length} 个数据集</span>
+                    <span className="num">{fmtRows(g.rows)} 行</span>
+                  </div>
                 </div>
-                {open && (
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
-                    <thead>
-                      <tr style={{ color: colors.muted, fontSize: 11.5, textAlign: "left" }}>
-                        <th style={{ padding: "6px 12px", fontWeight: 500 }}>数据集</th>
-                        <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>数据量</th>
-                        <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>覆盖标的</th>
-                        <th style={{ padding: "6px 8px", fontWeight: 500 }}>时间范围</th>
-                        <th style={{ padding: "6px 12px", fontWeight: 500 }}>新鲜度</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {g.items.map((it) => (
-                        <AssetRow key={it.key} it={it} colors={colors} onRepair={(k) => startRepair([k])} />
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            );
-          })}
-          <div style={{ marginTop: 14, borderTop: `1px solid ${colors.border}`, paddingTop: 12 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8 }}>
-              血缘：这些表从哪来、到哪去
-            </div>
-            <LineageGraph lin={lin} assets={assets} colors={colors} />
+              );
+            })}
           </div>
-        </Card>
-      )}
-
-      {/* —— ② 数据源头 —— */}
-      <Card
-        title="③ 数据源头"
-        colors={colors}
-        style={{ marginTop: 14 }}
-        extra={<span style={{ fontSize: 11.5, color: colors.muted }}>配置文件 {lin.config_path}</span>}
-      >
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 10 }}>
-          {lin.sources.map((s) => {
-            const lr = s.last_run;
-            const bound = assets?.by_source?.[s.name];
-            return (
-              <div
-                key={s.name}
-                style={{
-                  background: colors.tableStripe, borderRadius: 9, padding: "10px 12px",
-                  border: `1px solid ${s.enabled ? colors.border : colors.up}66`,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
-                  <span style={{ color: s.enabled ? colors.down : colors.up, fontSize: 13 }}>●</span>
-                  <b style={{ fontSize: 13 }}>{s.name}</b>
-                  <span style={{ flex: 1 }} />
-                  <Badge text={s.enabled ? "启用" : "停用"} color={s.enabled ? colors.down : colors.up} soft />
-                </div>
-                <div style={{ fontSize: 11.5, color: colors.muted, marginBottom: 6 }}>{s.description}</div>
-
-                {/* 存量：这个源现在一共攒了多少数据 */}
-                <div style={{
-                  fontSize: 11.5, padding: "5px 8px", borderRadius: 6, marginBottom: 5,
-                  background: `${colors.card}`, border: `1px solid ${colors.border}`,
-                }}>
-                  {bound ? (
-                    <>
-                      <span style={{ color: colors.muted }}>存量 </span>
-                      <b className="num" style={{ color: colors.text }}>{fmtRows(bound.rows)}</b>
-                      <span style={{ color: colors.muted }}>{bound.key === "__bronze_text__" ? " 个文件" : " 行"}</span>
-                      {bound.latest && (
-                        <>
-                          <span style={{ color: colors.muted }}> · 至 </span>
-                          <span className="num" style={{ color: statusColor(bound.status, colors) }}>{fmtDate(bound.latest)}</span>
-                        </>
-                      )}
-                      {bound.symbols ? (
-                        <span style={{ color: colors.muted }}> · {bound.symbols.toLocaleString()} 只</span>
-                      ) : null}
-                    </>
-                  ) : (
-                    <span style={{ color: colors.muted }}>存量 —（未绑定数据集）</span>
-                  )}
-                </div>
-
-                {/* 本次运行：rows=0 说清楚是「无新增」而不是「坏了」 */}
-                <div style={{ fontSize: 11, display: "flex", gap: 8, alignItems: "center" }}>
-                  <span style={{ color: statusColor(lr?.status || "", colors), fontWeight: 600 }}>
-                    {lr ? (lr.status === "OK" ? "本次成功" : lr.status) : "未执行"}
-                  </span>
-                  <span className="num" style={{ color: colors.muted }}>
-                    {lr ? (lr.rows > 0 ? `新增 ${lr.rows.toLocaleString()} 行` : "无新增（已最新）") : "—"}
-                  </span>
-                  {lr && <span className="num" style={{ color: colors.muted }}>{lr.duration_sec}s</span>}
-                </div>
-              </div>
-            );
-          })}
         </div>
       </Card>
 
-      {/* —— ⑤ 基金数据管道（独立库，另有自己的调度器）—— */}
-      <FundPipelineCard colors={colors} />
-
-      {/* —— ⑥ 任务执行时间线 —— */}
-      <Card title="⑤ 运行历史（最近 6 次）" colors={colors} style={{ marginTop: 14 }}>
-        {lin.timeline.length === 0 && <div style={{ fontSize: 12, color: colors.muted }}>暂无运行记录</div>}
-        {lin.timeline.map((r) => {
-          const maxSec = Math.max(...r.steps.map((s) => s.duration_sec), 0.1);
-          return (
-            <div key={r.run_id} style={{ marginBottom: 12 }}>
-              <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 5, flexWrap: "wrap" }}>
-                <Badge text={r.status} color={statusColor(r.status, colors)} soft />
-                <span className="num" style={{ fontSize: 12.5, fontWeight: 600 }}>#{r.run_id}</span>
-                <span style={{ fontSize: 11.5, color: colors.muted }}>
-                  {r.trigger} · {r.started_at?.slice(5, 16).replace("T", " ")} · 耗时 {r.total_sec}s
-                </span>
-                {r.error && <span style={{ fontSize: 11, color: colors.up }}>{r.error.slice(0, 90)}</span>}
-              </div>
-              <div style={{ display: "flex", gap: 3, alignItems: "flex-end", height: 26 }}>
-                {r.steps.map((s) => (
-                  <div
-                    key={s.name}
-                    title={`${s.name} · ${s.duration_sec}s · ${s.rows}行`}
-                    style={{
-                      flex: 1, minWidth: 22, maxWidth: 90,
-                      height: Math.max(5, (s.duration_sec / maxSec) * 26),
-                      background: statusColor(s.status, colors),
-                      opacity: s.status === "OK" ? 0.5 : 0.95, borderRadius: 3,
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </Card>
-
-      {/* —— ⑦ 健康度规则管理 —— */}
-      <Card
-        title="健康检查规则（可配置）"
-        colors={colors}
-        style={{ marginTop: 14 }}
-        extra={
+      {/* ===== 下钻二级导航 ===== */}
+      <div style={{
+        display: "flex", gap: 4, marginTop: 16, marginBottom: 12,
+        borderBottom: `1px solid ${colors.border}`, flexWrap: "wrap",
+      }}>
+        {NAV.map((n) => (
           <button
-            onClick={() => setRulesOpen(!rulesOpen)}
-            style={{ fontSize: 12, color: colors.accent, background: "none", border: 0, cursor: "pointer" }}
+            key={n.key}
+            onClick={() => setDrill(n.key)}
+            title={n.hint}
+            style={{
+              padding: "8px 15px", fontSize: 13, cursor: "pointer",
+              background: "none", border: "none",
+              borderBottom: `2px solid ${drill === n.key ? colors.accent : "transparent"}`,
+              color: drill === n.key ? colors.accent : colors.muted,
+              fontWeight: drill === n.key ? 600 : 400,
+              marginBottom: -1,
+            }}
           >
-            {rulesOpen ? "收起" : "管理规则"}
+            {n.label}
           </button>
-        }
-      >
-        {!rulesOpen ? (
-          <div style={{ fontSize: 12.5, color: colors.muted }}>
-            {rules.filter((r) => r.enabled).length} 条规则生效中 · 点击右上角管理（启停/改阈值/增删）
+        ))}
+      </div>
+
+      {/* ===== 第 2 层 A：资产明细（受所选组控制） ===== */}
+      {drill === "assets" && curGroup && assets && (
+        <Card
+          title={`资产明细 · ${curGroup.label}`}
+          colors={colors}
+          extra={<span style={{ fontSize: 11.5, color: colors.muted }}>
+            共 {curGroup.items.length} 个数据集 · 统计于 {assets.generated_at?.slice(11, 19)}
+            {["元数据", "基金"].includes(curGroup.key) && " · 独立链路，不在 ETL 血缘图中"}
+          </span>}
+        >
+          {/* 组切换 tab */}
+          <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+            {assets.groups.map((g) => (
+              <button
+                key={g.key}
+                onClick={() => setSelectedGroup(g.key)}
+                style={{
+                  padding: "4px 11px", borderRadius: 6, fontSize: 12, cursor: "pointer",
+                  border: `1px solid ${g.key === selectedGroup ? colors.accent : colors.border}`,
+                  background: g.key === selectedGroup ? `${colors.accent}14` : "transparent",
+                  color: g.key === selectedGroup ? colors.accent : colors.muted,
+                }}
+              >
+                {g.label}{g.bad > 0 ? ` · ${g.bad}` : ""}
+              </button>
+            ))}
           </div>
-        ) : (
-          <div>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-              <thead>
-                <tr style={{ color: colors.muted, textAlign: "left" }}>
-                  <th style={{ padding: "6px 8px", fontWeight: 500 }}>名称</th>
-                  <th style={{ fontWeight: 500 }}>层</th>
-                  <th style={{ fontWeight: 500 }}>指标</th>
-                  <th style={{ fontWeight: 500 }}>条件</th>
-                  <th style={{ fontWeight: 500 }}>上次值</th>
-                  <th style={{ fontWeight: 500 }}>状态</th>
-                  <th style={{ fontWeight: 500 }}>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rules.map((r) => (
-                  <tr key={r.id} style={{ borderTop: `1px solid ${colors.border}` }}>
-                    <td style={{ padding: "6px 8px" }} title={r.metric_doc}>{r.name}</td>
-                    <td style={{ fontSize: 11.5, color: colors.muted }}>{r.layer}</td>
-                    <td style={{ fontSize: 11.5 }}><code>{r.metric}</code></td>
-                    <td className="num" style={{ fontSize: 12 }}>
-                      {editing === r.id ? (
-                        <input
-                          value={editTh}
-                          onChange={(e) => setEditTh(e.target.value)}
-                          style={{
-                            width: 70, padding: "2px 6px", border: `1px solid ${colors.border}`,
-                            background: colors.card, color: colors.text,
-                          }}
-                        />
-                      ) : (
-                        <>{r.comparator} {r.threshold ?? "—"}</>
-                      )}
-                    </td>
-                    <td className="num" style={{ fontSize: 11.5, color: colors.muted }}>{r.last_value ?? "—"}</td>
-                    <td>
-                      <span style={{ color: r.last_status === "ok" ? colors.down : colors.up }}>
-                        {r.last_status === "ok" ? "✓" : r.last_status === "error" ? "✕" : "◐"}
-                      </span>{" "}
-                      {!r.enabled && <span style={{ fontSize: 11, color: colors.muted }}>(停用)</span>}
-                    </td>
-                    <td style={{ whiteSpace: "nowrap" }}>
-                      {editing === r.id ? (
-                        <>
-                          <button
-                            onClick={async () => {
-                              await api.healthRuleSave(r.id, { threshold: parseFloat(editTh) || 0 });
-                              setEditing(null);
-                              refresh();
-                            }}
-                            style={{ fontSize: 11.5, color: colors.down, background: "none", border: 0, cursor: "pointer" }}
-                          >保存</button>
-                          <button
-                            onClick={() => setEditing(null)}
-                            style={{ fontSize: 11.5, color: colors.muted, background: "none", border: 0, cursor: "pointer" }}
-                          >取消</button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            onClick={() => { setEditing(r.id); setEditTh(String(r.threshold ?? 0)); }}
-                            style={{ fontSize: 11.5, color: colors.accent, background: "none", border: 0, cursor: "pointer" }}
-                          >改阈值</button>
-                          <button
-                            onClick={async () => { await api.healthRuleToggle(r.id, !r.enabled); refresh(); }}
-                            style={{ fontSize: 11.5, color: colors.muted, background: "none", border: 0, cursor: "pointer" }}
-                          >{r.enabled ? "停用" : "启用"}</button>
-                          <button
-                            onClick={async () => {
-                              if (window.confirm(`删除规则「${r.name}」？`)) {
-                                await api.healthRuleDelete(r.id);
-                                refresh();
-                              }
-                            }}
-                            style={{ fontSize: 11.5, color: colors.up, background: "none", border: 0, cursor: "pointer" }}
-                          >删除</button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div style={{ marginTop: 8, fontSize: 11.5, color: colors.muted }}>
-              新增规则示例：POST /api/v1/monitor/health/rules {"{ name, layer, metric: freshness, params: {table: 'kline_daily'}, comparator: '<=', threshold: 5 }"}
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+            <thead>
+              <tr style={{ color: colors.muted, fontSize: 11.5, textAlign: "left" }}>
+                <th style={{ padding: "6px 12px", fontWeight: 500 }}>数据集</th>
+                <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>数据量</th>
+                <th style={{ padding: "6px 8px", fontWeight: 500, textAlign: "right" }}>覆盖标的</th>
+                <th style={{ padding: "6px 8px", fontWeight: 500 }}>时间范围</th>
+                <th style={{ padding: "6px 12px", fontWeight: 500 }}>新鲜度</th>
+              </tr>
+            </thead>
+            <tbody>
+              {curGroup.items.map((it) => (
+                <AssetRow key={it.key} it={it} colors={colors}
+                  onRepair={(k) => startRepair([k])} onLineage={() => setDrill("lineage")} />
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
+
+      {/* ===== 第 2 层 B：数据血缘 ===== */}
+      {drill === "lineage" && (
+        <>
+          <div style={{
+            padding: "10px 14px", borderRadius: 9, marginBottom: 12,
+            background: colors.tableStripe, border: `1px solid ${colors.border}`,
+            fontSize: 12, color: colors.muted, lineHeight: 1.8,
+          }}>
+            <b style={{ color: colors.text }}>血缘怎么看：</b>
+            默认「关系图」把 {lin.detail?.nodes.length || 0} 个节点按 源 → Bronze → Silver → ETL → Gold 分层连线，
+            点节点高亮整条上下游；切「节点列表」看每张表和每个 parquet 文件的明细。
+            源节点里带存量与运行状态，点资产名跳「资产明细」。配置 {lin.config_path}。
+          </div>
+          <LineageDetail lin={lin} assets={assets} colors={colors}
+            onPickAsset={(key) => { setSelectedGroup(key); setDrill("assets"); }} />
+        </>
+      )}
+
+      {/* ===== 第 2 层 D：数据模型 + 库表浏览 ===== */}
+      {drill === "model" && <SchemaBrowser colors={colors} />}
+
+      {/* ===== 第 2 层 C：执行与运行 ===== */}
+      {drill === "ops" && (
+        <>
+          <Card title={`今日流水线（${lin.steps.length} 步 · ●成功 ○未跑 ✕失败）`} colors={colors} pad={0}>
+            {lin.steps.map((s) => (
+              <div
+                key={s.name}
+                style={{
+                  display: "flex", alignItems: "center", gap: 12, padding: "7px 16px",
+                  borderBottom: `1px solid ${colors.border}`,
+                }}
+              >
+                <span className="num" style={{ width: 24, color: colors.muted, fontSize: 12 }}>{s.order}</span>
+                <span style={{ width: 14, color: statusColor(s.status, colors), fontSize: 12 }}>
+                  {s.status === "OK" ? "●" : s.status === "FAIL" ? "✕" : "○"}
+                </span>
+                <span style={{ width: 190, fontSize: 12.5, fontFamily: "ui-monospace,Menlo,monospace" }}>{s.name}</span>
+                <span style={{ flex: 1, fontSize: 11.5, color: colors.muted }}>
+                  {STEP_DESC[s.name] || "—"}
+                </span>
+                <span className="num" style={{ fontSize: 11.5, color: colors.muted, width: 78, textAlign: "right" }}>
+                  {s.rows > 0 ? `+${s.rows.toLocaleString()} 行` : "无新增"}
+                </span>
+                <span className="num" style={{ fontSize: 11.5, color: colors.muted, width: 42, textAlign: "right" }}>
+                  {s.duration_sec}s
+                </span>
+              </div>
+            ))}
+          </Card>
+
+          <FundPipelineCard colors={colors} />
+
+          <Card title="运行历史（最近 6 次）" colors={colors} style={{ marginTop: 14 }}>
+            {lin.timeline.length === 0 && <div style={{ fontSize: 12, color: colors.muted }}>暂无运行记录</div>}
+            {lin.timeline.map((r) => {
+              const maxSec = Math.max(...r.steps.map((s) => s.duration_sec), 0.1);
+              return (
+                <div key={r.run_id} style={{ marginBottom: 12 }}>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 5, flexWrap: "wrap" }}>
+                    <Badge text={r.status} color={statusColor(r.status, colors)} soft />
+                    <span className="num" style={{ fontSize: 12.5, fontWeight: 600 }}>#{r.run_id}</span>
+                    <span style={{ fontSize: 11.5, color: colors.muted }}>
+                      {r.trigger} · {r.started_at?.slice(5, 16).replace("T", " ")} · 耗时 {r.total_sec}s
+                    </span>
+                    {r.error && <span style={{ fontSize: 11, color: colors.up }}>{r.error.slice(0, 90)}</span>}
+                  </div>
+                  <div style={{ display: "flex", gap: 3, alignItems: "flex-end", height: 26 }}>
+                    {r.steps.map((s) => (
+                      <div
+                        key={s.name}
+                        title={`${s.name} · ${s.duration_sec}s · ${s.rows}行`}
+                        style={{
+                          flex: 1, minWidth: 22, maxWidth: 90,
+                          height: Math.max(5, (s.duration_sec / maxSec) * 26),
+                          background: statusColor(s.status, colors),
+                          opacity: s.status === "OK" ? 0.5 : 0.95, borderRadius: 3,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </Card>
+
+          <Card
+            title="健康检查规则（可配置）"
+            colors={colors}
+            style={{ marginTop: 14 }}
+            extra={
+              <button
+                onClick={() => setRulesOpen(!rulesOpen)}
+                style={{ fontSize: 12, color: colors.accent, background: "none", border: 0, cursor: "pointer" }}
+              >
+                {rulesOpen ? "收起" : "管理规则"}
+              </button>
+            }
+          >
+            {!rulesOpen ? (
+              <div style={{ fontSize: 12.5, color: colors.muted }}>
+                {rules.filter((r) => r.enabled).length} 条规则生效中 · 点击右上角管理（启停/改阈值/增删）
+              </div>
+            ) : (
+              <div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                  <thead>
+                    <tr style={{ color: colors.muted, textAlign: "left" }}>
+                      <th style={{ padding: "6px 8px", fontWeight: 500 }}>名称</th>
+                      <th style={{ fontWeight: 500 }}>层</th>
+                      <th style={{ fontWeight: 500 }}>指标</th>
+                      <th style={{ fontWeight: 500 }}>条件</th>
+                      <th style={{ fontWeight: 500 }}>上次值</th>
+                      <th style={{ fontWeight: 500 }}>状态</th>
+                      <th style={{ fontWeight: 500 }}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rules.map((r) => (
+                      <tr key={r.id} style={{ borderTop: `1px solid ${colors.border}` }}>
+                        <td style={{ padding: "6px 8px" }} title={r.metric_doc}>{r.name}</td>
+                        <td style={{ fontSize: 11.5, color: colors.muted }}>{r.layer}</td>
+                        <td style={{ fontSize: 11.5 }}><code>{r.metric}</code></td>
+                        <td className="num" style={{ fontSize: 12 }}>
+                          {editing === r.id ? (
+                            <input
+                              value={editTh}
+                              onChange={(e) => setEditTh(e.target.value)}
+                              style={{
+                                width: 70, padding: "2px 6px", border: `1px solid ${colors.border}`,
+                                background: colors.card, color: colors.text,
+                              }}
+                            />
+                          ) : (
+                            <>{r.comparator} {r.threshold ?? "—"}</>
+                          )}
+                        </td>
+                        <td className="num" style={{ fontSize: 11.5, color: colors.muted }}>{r.last_value ?? "—"}</td>
+                        <td>
+                          <span style={{ color: r.last_status === "ok" ? colors.down : colors.up }}>
+                            {r.last_status === "ok" ? "✓" : r.last_status === "error" ? "✕" : "◐"}
+                          </span>{" "}
+                          {!r.enabled && <span style={{ fontSize: 11, color: colors.muted }}>(停用)</span>}
+                        </td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          {editing === r.id ? (
+                            <>
+                              <button
+                                onClick={async () => {
+                                  await api.healthRuleSave(r.id, { threshold: parseFloat(editTh) || 0 });
+                                  setEditing(null);
+                                  refresh();
+                                }}
+                                style={{ fontSize: 11.5, color: colors.down, background: "none", border: 0, cursor: "pointer" }}
+                              >保存</button>
+                              <button
+                                onClick={() => setEditing(null)}
+                                style={{ fontSize: 11.5, color: colors.muted, background: "none", border: 0, cursor: "pointer" }}
+                              >取消</button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                onClick={() => { setEditing(r.id); setEditTh(String(r.threshold ?? 0)); }}
+                                style={{ fontSize: 11.5, color: colors.accent, background: "none", border: 0, cursor: "pointer" }}
+                              >改阈值</button>
+                              <button
+                                onClick={async () => { await api.healthRuleToggle(r.id, !r.enabled); refresh(); }}
+                                style={{ fontSize: 11.5, color: colors.muted, background: "none", border: 0, cursor: "pointer" }}
+                              >{r.enabled ? "停用" : "启用"}</button>
+                              <button
+                                onClick={async () => {
+                                  if (window.confirm(`删除规则「${r.name}」？`)) {
+                                    await api.healthRuleDelete(r.id);
+                                    refresh();
+                                  }
+                                }}
+                                style={{ fontSize: 11.5, color: colors.up, background: "none", border: 0, cursor: "pointer" }}
+                              >删除</button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div style={{ marginTop: 8, fontSize: 11.5, color: colors.muted }}>
+                  新增规则示例：POST /api/v1/monitor/health/rules {"{ name, layer, metric: freshness, params: {table: 'kline_daily'}, comparator: '<=', threshold: 5 }"}
+                </div>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ============ 第 1 层：Medallion 全链路拓扑（点击层下钻） ============ */
+function MedallionTopology({
+  lin, assets, colors, onPick,
+}: {
+  lin: LineageReport; assets: AssetsReport | null; colors: ThemeColors;
+  onPick: (target: "assets" | "lineage" | "ops", group?: string) => void;
+}) {
+  const c = colors;
+  const bronzeFiles = Object.values(lin.layers.bronze).reduce((n, v) => n + v.files, 0);
+  const bronzeMb = Object.values(lin.layers.bronze).reduce((n, v) => n + v.size_mb, 0);
+  const silverN = Object.keys(lin.layers.silver.files).length;
+  const g = lin.layers.gold;
+  const goldTables = Object.values(g.tables).reduce((n, v) => n + (typeof v === "number" ? v : 0), 0);
+
+  const LAYERS: {
+    id: string; title: string; sub: string; badge: string;
+    tone: string; target: "assets" | "lineage" | "ops"; group?: string;
+  }[] = [
+    { id: "src", title: "数据源", sub: `${lin.sources.filter((s) => s.enabled).length}/${lin.sources.length} 个启用`,
+      badge: "源头", tone: c.accent, target: "lineage" },
+    { id: "bronze", title: "Bronze 原始层", sub: `${bronzeFiles} 文件 · ${bronzeMb.toFixed(1)} MB`,
+      badge: "O", tone: c.muted, target: "lineage" },
+    { id: "silver", title: "Silver 清洗层", sub: `${silverN} 文件 · 质检${lin.layers.silver.quality ? "已出" : "无"}`,
+      badge: "◐", tone: c.muted, target: "lineage" },
+    { id: "gold", title: "Gold 资产层", sub: `${fmtRows(goldTables)} 行 · K线至 ${fmtDate(g.latest.kline)}`,
+      badge: "★", tone: c.down, target: "assets", group: "行情" },
+    { id: "app", title: "应用层", sub: `因子 ${fmtRows(g.tables.factor_daily ?? 0)} · 回测/选股/信号`,
+      badge: "→", tone: c.down, target: "ops" },
+  ];
+
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <div style={{ display: "flex", alignItems: "stretch", gap: 0, minWidth: 900 }}>
+        {LAYERS.map((ly, i) => (
+          <div key={ly.id} style={{ display: "flex", alignItems: "center", flex: 1 }}>
+            <div
+              onClick={() => onPick(ly.target, ly.group)}
+              style={{
+                flex: 1, padding: "13px 12px", borderRadius: 9, cursor: "pointer",
+                background: c.card, border: `1.5px solid ${ly.tone}55`,
+                borderTop: `3px solid ${ly.tone}`,
+                transition: "transform .12s",
+              }}
+              title={`点击查看 → ${ly.target === "assets" ? "资产明细" : ly.target === "lineage" ? "数据血缘" : "执行与运行"}`}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 11, color: ly.tone, fontWeight: 700 }}>{ly.badge}</span>
+                <b style={{ fontSize: 12.5 }}>{ly.title}</b>
+              </div>
+              <div style={{ fontSize: 11, color: c.muted, marginTop: 6, lineHeight: 1.5 }}>{ly.sub}</div>
             </div>
+            {i < LAYERS.length - 1 && (
+              <span style={{ color: c.muted, fontSize: 17, padding: "0 5px", flexShrink: 0 }}>→</span>
+            )}
           </div>
-        )}
-      </Card>
+        ))}
+      </div>
     </div>
   );
 }
@@ -862,7 +950,9 @@ function CoverageStrip({ cov, colors }: { cov: CoverageBlock; colors: ThemeColor
 }
 
 /* ============ 资产清单单行 ============ */
-function AssetRow({ it, colors, onRepair }: { it: AssetItem; colors: ThemeColors; onRepair?: (key: string) => void }) {
+function AssetRow({ it, colors, onRepair, onLineage }: {
+  it: AssetItem; colors: ThemeColors; onRepair?: (key: string) => void; onLineage?: () => void;
+}) {
   const tone = statusColor(it.status, colors);
   const meta = STATUS_META[it.status] || STATUS_META.warn;
   // 新鲜度条：以 max_lag*3 为满格基准
@@ -876,6 +966,14 @@ function AssetRow({ it, colors, onRepair }: { it: AssetItem; colors: ThemeColors
           <b style={{ fontSize: 12.5 }}>{it.label}</b>
         </div>
         <div style={{ fontSize: 10.5, color: colors.muted, marginTop: 2, paddingLeft: 13 }}>{it.note}</div>
+        <div style={{ fontSize: 10, marginTop: 3, paddingLeft: 13, color: colors.muted }}>
+          {it.group === "基金" ? "基金独立库" : it.group === "元数据" ? "元数据链路" : "ETL 主链"}
+          {onLineage && <>
+            {" · "}
+            <span onClick={onLineage} title="切换到数据血缘视图"
+              style={{ color: colors.accent, cursor: "pointer" }}>看血缘</span>
+          </>}
+        </div>
       </td>
       <td className="num" style={{ padding: "7px 8px", textAlign: "right", fontSize: 12.5 }}>
         {fmtRows(it.rows)}
@@ -948,101 +1046,3 @@ function ScoreRing({ score, status, colors }: { score: number; status: string; c
   );
 }
 
-/* ============ 血缘图（SVG，高度随数据源数量自适应） ============ */
-function LineageGraph({ lin, assets, colors }: { lin: LineageReport; assets: AssetsReport | null; colors: ThemeColors }) {
-  const c = colors;
-  const colW = 196, gap = 42;
-  const rowH = 54, topPad = 34;
-  // 关键修复：画布高度随数据源数量增长，否则源多时被裁掉
-  const H = Math.max(250, topPad + lin.sources.length * rowH + 24);
-  const midY = H / 2;
-  const x1 = 12;
-  const x2 = x1 + colW + gap;
-  const x3 = x2 + colW + gap;
-  const x4 = x3 + colW + gap;
-  const x5 = x4 + colW + gap;
-  const W = x5 + 76;
-
-  const box = (x: number, y: number, w: number, h: number, title: string, sub: string, tone: string, key: string) => (
-    <g key={key}>
-      <rect x={x} y={y} width={w} height={h} rx={8} fill={c.card} stroke={tone} strokeWidth={1.2} />
-      <text x={x + 10} y={y + 19} fill={c.text} fontSize={11.5} fontWeight={600}>{title}</text>
-      <text x={x + 10} y={y + 35} fill={c.muted} fontSize={10}>{sub}</text>
-    </g>
-  );
-
-  /** 曲线连接：从 (x1,y1) 到 (x2,y2) */
-  const link = (sx: number, sy: number, tx: number, ty: number, key: string) => {
-    const mx = (sx + tx) / 2;
-    return (
-      <path
-        key={key} d={`M${sx} ${sy} C${mx} ${sy} ${mx} ${ty} ${tx - 6} ${ty}`}
-        stroke={c.muted} strokeWidth={1.2} fill="none" opacity={0.55}
-      />
-    );
-  };
-
-  const bronzeTotal = Object.values(lin.layers.bronze).reduce((n, v) => n + v.files, 0);
-  const bronzeMb = Object.values(lin.layers.bronze).reduce((n, v) => n + v.size_mb, 0);
-  const silverN = Object.keys(lin.layers.silver.files).length;
-  const g = lin.layers.gold;
-  const stockRows = assets?.by_source?.["stock_kline_core"]?.rows;
-
-  const boxH = 52;
-  const bY = midY - boxH / 2;
-
-  return (
-    <div style={{ overflowX: "auto" }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} style={{ minWidth: 860 }}>
-        {["数据源", "Bronze 原始层", "Silver 清洗/打分", "Gold 因子", "应用"].map((t, i) => (
-          <text key={t} x={[x1, x2, x3, x4, x5][i]} y={14} fill={c.muted} fontSize={10.5} fontWeight={600}>{t}</text>
-        ))}
-
-        {/* 数据源 → Bronze */}
-        {lin.sources.map((s, i) => {
-          const y = topPad + i * rowH;
-          const cy = y + 22;
-          const bound = assets?.by_source?.[s.name];
-          return (
-            <g key={s.name}>
-              {box(x1, y, colW, 44, s.name,
-                `${s.enabled ? "启用" : "停用"} · ${bound ? `${fmtRows(bound.rows)}${bound.key === "__bronze_text__" ? "文件" : "行"}` : "—"} · ${fmtDate(bound?.latest)}`,
-                s.enabled ? (bound && bound.status === "ok" ? c.down : c.accent) : c.up, `s${i}`)}
-              {link(x1 + colW, cy, x2, midY, `l${i}`)}
-            </g>
-          );
-        })}
-
-        {/* Bronze */}
-        {box(x2, bY, colW, boxH, "原始快照 Parquet",
-          `${bronzeTotal} 文件 · ${bronzeMb.toFixed(1)}MB`, c.accent, "b")}
-        {link(x2 + colW, midY, x3, midY, "l-b")}
-
-        {/* Silver */}
-        {box(x3, bY, colW, boxH, "清洗 + 打分",
-          `${silverN} 文件 · 质检${lin.layers.silver.quality ? "已出" : "无"}`, c.accent, "s")}
-        {link(x3 + colW, midY, x4, midY, "l-s")}
-
-        {/* Gold */}
-        <g key="gold">
-          <rect x={x4} y={bY - 24} width={colW} height={boxH + 48} rx={8} fill={c.card} stroke={c.accent} strokeWidth={1.2} />
-          <text x={x4 + 10} y={bY - 6} fill={c.text} fontSize={11.5} fontWeight={600}>因子表</text>
-          <text x={x4 + 10} y={bY + 11} fill={c.muted} fontSize={10}>
-            个股K线 {(g.tables.kline_daily ?? 0).toLocaleString()} 行
-          </text>
-          <text x={x4 + 10} y={bY + 27} fill={c.muted} fontSize={10}>
-            基础因子 {(g.tables.factor_daily ?? 0).toLocaleString()} · 挖掘 {(g.tables.factor_mined_daily ?? 0).toLocaleString()}
-          </text>
-          <text x={x4 + 10} y={bY + 43} fill={c.up} fontSize={10}>
-            K线至 {fmtDate(g.latest.kline)}
-          </text>
-        </g>
-        {link(x4 + colW, midY, x5, midY, "l-g")}
-
-        {/* 应用 */}
-        {box(x5, bY - 6, 78, boxH + 12, "回测 / 选股",
-          stockRows ? `${fmtRows(stockRows)} 行可用` : "组合·寻优", c.muted, "app")}
-      </svg>
-    </div>
-  );
-}

@@ -9,7 +9,7 @@
   · **每个结果带 source + as_of + missing**：模型能看见「这是哪个接口、什么时候
     取的、缺什么」，才可能在回答里如实说「没查到」。
 
-12 个工具里 10 个只读，一个有副作用的都没有（另外 2 个是写操作，走审批）。
+24 个工具：22 个只读、零副作用（另外 2 个是写操作，走审批）。
 写操作（create_paper_task / propose_card_transition）必须带审批令牌。
 
 自检：
@@ -309,9 +309,15 @@ def _list_paper_tasks() -> dict:
         return err(e, "GET /paper/tasks")
 
 
-def _get_framework_health() -> dict:
+def _get_framework_health(fresh: bool = False) -> dict:
+    """五层框架体检。
+
+    2026-12-07 加 `fresh`：「微信读书凭证」项默认缓存 30 分钟（看门狗每 10 分钟
+    体检一次，不能每次都打外网）。刚扫码修好时缓存里还是旧 FAIL，模型会据此
+    告诉用户「公众号挂了」——而它不知道自己看的是 27 分钟前的快照。
+    """
     try:
-        d, url = get("/monitor/framework-health")
+        d, url = get("/monitor/framework-health", {"fresh": "true" if fresh else None})
         layers = []
         for layer in (d.get("layers") or []):
             bad = [
@@ -325,9 +331,214 @@ def _get_framework_health() -> dict:
                 "problems": bad,
             })
         return ok({"worst": d.get("worst"), "layers": layers}, f"GET {url}",
-                  note="worst 是五层里最差的状态；problems 为空表示该层全部正常。")
+                  note="worst 是五层里最差的状态；problems 为空表示该层全部正常。"
+                       "五层是 调度/编排/数据/研究/运行时（不是数据/因子/信号/回测/发布）。"
+                       + ("" if fresh else
+                          " ⚠️ 「微信读书凭证」项有 30 分钟缓存，detail 里带「缓存 N 分钟前」"
+                          "时结论可能已过期；要现在的真值请传 fresh=true。"))
     except Exception as e:  # noqa: BLE001
         return err(e, "GET /monitor/framework-health")
+
+
+# ─────────────────────── 健康三件套（2026-12-07 补） ───────────────────────
+# 之前智能体只能看 framework-health 一个视角，问「系统健康吗」答不全：
+#   · 任务中心 33 个任务（今天刚修好判定）完全没有工具 —— get_task_runs 只覆盖 3 个
+#   · selfcheck（专抓「HTTP 200 但活没干成」）没暴露
+#   · health-report 的规则化评分没暴露
+
+def _get_jobs(status: str = "") -> dict:
+    """任务中心全量任务状态。"""
+    try:
+        d, url = get("/monitor/jobs", {"force": "true"})
+        jobs = d.get("jobs") or []
+        if status:
+            want = status.strip().upper()
+            jobs = [j for j in jobs if str(j.get("status") or "").upper() == want]
+        slim = [{
+            "id": j.get("id"), "name": j.get("name"), "group": j.get("group"),
+            "schedule": j.get("schedule"), "status": j.get("status"),
+            "last_run": j.get("last_run"), "last_ok": j.get("last_ok"),
+            "last_error": (str(j.get("last_error"))[:120] or None) if j.get("last_error") else None,
+            "deps_ready": (j.get("deps") or {}).get("ready"),
+            "dep_message": (j.get("deps") or {}).get("message"),
+        } for j in jobs]
+        counts = d.get("counts") or {}
+        missing = []
+        if not slim:
+            missing.append(f"没有状态为 {status} 的任务" if status else "任务中心返回空")
+        return ok({"counts": counts, "jobs": slim}, f"GET {url}", missing=missing,
+                  note=f"共 {len(slim)} 个任务，counts 是全量统计（未按 status 过滤）。"
+                       "状态口径：OK=按时成功 / WARN=该更新没更新 / FAIL=报错 / "
+                       "IDLE=没有落盘记录（不代表没跑）/ DISABLED=已停用（如 GP 挖矿熔断）。"
+                       "last_run 是「跑过」，last_ok 是「跑成过」，两者不同别混说。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /monitor/jobs")
+
+
+def _get_selfcheck(fresh: bool = False) -> dict:
+    """进程自检：专抓「接口 200 但活没干成」。"""
+    try:
+        d, url = get("/monitor/selfcheck", {"fresh": "true" if fresh else None})
+        checks = [{
+            "name": c.get("name"), "status": c.get("status"),
+            "value": c.get("value"), "expect": c.get("expect"),
+        } for c in (d.get("checks") or [])]
+        bad = [c for c in checks if str(c.get("status")).upper() != "OK"]
+        return ok({"worst": d.get("worst"), "checks": checks,
+                   "elapsed_ms": d.get("elapsed_ms")}, f"GET {url}",
+                  note="六项：schema / 数据库写锁（真 BEGIN IMMEDIATE）/ 分析库可读 / "
+                       "核心表非空 / 调度线程 / 行情新鲜度。"
+                       "这里有 FAIL 时**一定是本进程有问题**，不用再猜；"
+                       "而这里全 OK 也不代表业务健康（要看 framework-health 和任务中心）。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /monitor/selfcheck")
+
+
+def _get_health_report() -> dict:
+    """规则化健康报告：健康分 + 各层规则明细。"""
+    try:
+        d, url = get("/monitor/health-report")
+        layers = {}
+        for key, layer in (d.get("layers") or {}).items():
+            checks = layer.get("checks") or []
+            layers[key] = {
+                "label": layer.get("label"),
+                "status": layer.get("status"),
+                "checks": [{
+                    "name": c.get("name"), "status": c.get("status"),
+                    "value": c.get("value"), "expect": c.get("expect"),
+                } for c in checks],
+            }
+        bad = []
+        for key, layer in layers.items():
+            for c in layer["checks"]:
+                if str(c.get("status")).lower() not in ("ok", "pass"):
+                    bad.append(f"{layer['label']}/{c['name']}={c['value']}")
+        return ok({"overall_score": d.get("overall_score"),
+                   "overall_status": d.get("overall_status"),
+                   "layers": layers}, f"GET {url}", missing=bad,
+                  note="overall_score 满分 100。⚠️ 这份报告读的是**数据库规则**，"
+                       "不含微信读书凭证等外部依赖 —— 那些只在 framework-health 的"
+                       "「运行时」层里，别拿这份报告当「一切正常」的证明。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /monitor/health-report")
+
+
+# ─────────────────────── 行情 / 持仓 / 因子 / 公众号（2026-12-07 补） ───────────────────────
+# 之前智能体只能看「策略/信号/研究卡」这类已经算好的结论，问「某只股票现在多少」
+# 「我实盘拿着什么」只能回「没查到」。这一组补的是平台本来就有、只是没做成工具的
+# 事实查询。仍然全部只读、只整理字段，不做任何计算。
+
+def _get_kline(symbol: str, limit: int = 20, adj: str = "hfq") -> dict:
+    try:
+        limit = max(1, min(int(limit or 20), 120))
+        rows, url = get(f"/market/kline/{symbol}", {"limit": limit, "adj": adj})
+        slim = [{
+            "date": r.get("date"), "open": r.get("open"), "high": r.get("high"),
+            "low": r.get("low"), "close": r.get("close"),
+            "volume": r.get("volume"), "amount": r.get("amount"),
+        } for r in (rows or [])]
+        missing = [] if slim else [f"{symbol} 没有 K 线（代码可能不对，或不在库内）"]
+        return ok(slim, f"GET {url}", missing=missing,
+                  note=f"{len(slim)} 根日线。⚠️ 单位：volume 是**手**、amount 是**千元**。"
+                       f"adj={adj}：hfq=后复权（默认，跨期可比）、qfq=前复权、none=原始价；"
+                       "库内统一存未复权原价，复权是读取时算的。"
+                       "要判断趋势请说明用的是哪种复权。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, f"GET /market/kline/{symbol}")
+
+
+def _get_valuation(symbol: str, limit: int = 20) -> dict:
+    try:
+        limit = max(1, min(int(limit or 20), 120))
+        rows, url = get(f"/market/valuation/{symbol}", {"limit": limit})
+        slim = [{
+            "date": r.get("date"), "pe_ttm": r.get("pe_ttm"), "pb": r.get("pb"),
+            "total_mv": r.get("total_mv"), "circ_mv": r.get("circ_mv"),
+            "turnover_rate": r.get("turnover_rate"),
+        } for r in (rows or [])]
+        missing = [] if slim else [f"{symbol} 没有估值序列（代码可能不对，或不在库内）"]
+        return ok(slim, f"GET {url}", missing=missing,
+                  note=f"{len(slim)} 个估值时点。⚠️ 单位：total_mv/circ_mv 是**亿元**。"
+                       "字段为 null 表示当时没有该数据（停牌/缺失），**不是 0**。"
+                       "这是**时点序列**不是最新快照 —— 要最新值看 get_quote。"
+                       "回测/因子研究必须用本接口按日期取 PIT，用快照就是前视偏差。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, f"GET /market/valuation/{symbol}")
+
+
+def _get_quote(symbol: str) -> dict:
+    try:
+        d, url = get(f"/market/quote/{symbol}")
+        missing = []
+        if not d or d.get("price") is None:
+            missing.append(f"{symbol} 没有报价快照")
+        return ok(d, f"GET {url}", missing=missing,
+                  note="收盘行情快照（不是实时逐笔）。updated_at 是快照时间，"
+                       "通常等于最近一个交易日的收盘后 —— 别当成「现在的价格」。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, f"GET /market/quote/{symbol}")
+
+
+def _get_positions(strategy: str = "") -> dict:
+    try:
+        rows, url = get("/live/positions", {"strategy": strategy or None})
+        missing = [] if rows else ["实盘持仓为空（没有持仓，或该策略没跑过）"]
+        return ok(rows, f"GET {url}", missing=missing,
+                  note="实盘/模拟持仓明细。空数组是**事实**，不是没查到 —— "
+                       "要如实说「当前没有持仓」。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /live/positions")
+
+
+def _list_factors(status: str = "") -> dict:
+    try:
+        rows, url = get("/factor/registry", {"status": status or None})
+        slim = [{
+            "id": r.get("id"), "name": r.get("name"), "expr": r.get("expr"),
+            "category": r.get("category"), "status": r.get("status"),
+            "ic_mean": r.get("ic_mean"), "created_at": r.get("created_at"),
+        } for r in (rows or [])]
+        return ok(slim, f"GET {url}",
+                  note=f"{len(slim)} 个已登记因子。⚠️ 这是**因子注册表**，"
+                       "不是每日因子截面（factor_daily 没有查询接口）；"
+                       "ic_mean 为空表示该因子还没做过 IC 检验。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /factor/registry")
+
+
+def _search_articles(q: str = "", mp_id: str = "", since_days: int = 0, limit: int = 10) -> dict:
+    try:
+        limit = max(1, min(int(limit or 10), 30))
+        d, url = get("/wechat/articles", {
+            "q": q or None, "mp_id": mp_id or None,
+            "since_days": int(since_days) if since_days else None, "limit": limit,
+        })
+        items = d.get("items") if isinstance(d, dict) else d
+        slim = [{
+            "id": a.get("id"), "mp_name": a.get("mp_name"), "title": a.get("title"),
+            "publish_time": a.get("publish_time"), "url": a.get("url"),
+            "digest": (str(a.get("digest") or "")[:200] or None),
+        } for a in (items or [])]
+        missing = [] if slim else [f"公众号里没搜到「{q}」" if q else "没有匹配的文章"]
+        return ok({"total": (d.get("total") if isinstance(d, dict) else len(slim)),
+                   "items": slim}, f"GET {url}", missing=missing,
+                  note="公众号正文库（全文检索）。返回的是标题+摘要，"
+                       "要正文请用 get_article 传 id。"
+                       "⚠️ 采集只拿得到每个号**最新一篇**，历史靠合集回补 —— "
+                       "搜不到旧文章不代表没发过。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, "GET /wechat/articles")
+
+
+def _get_article(art_id: str) -> dict:
+    try:
+        d, url = get(f"/wechat/article/{art_id}")
+        missing = [] if d else [f"没有 id 为 {art_id} 的文章"]
+        return ok(d, f"GET {url}", missing=missing,
+                  note="单篇公众号正文。content 很长，引用时说明是原文摘录。")
+    except Exception as e:  # noqa: BLE001
+        return err(e, f"GET /wechat/article/{art_id}")
 
 
 def _get_latest_digest() -> dict:
@@ -629,12 +840,133 @@ def list_paper_tasks() -> str:
 
 
 @mcp.tool()
-def get_framework_health() -> str:
-    """五层健康检查（数据 / 因子 / 信号 / 回测 / 发布），异常时列出具体问题项。
+def get_framework_health(fresh: bool = False) -> str:
+    """五层框架体检：调度 / 编排 / 数据 / 研究 / 运行时，异常时列出具体问题项。
 
     什么时候用：回答「数据有没有问题」「今天能不能信」。
+    ⚠️ 「微信读书凭证」项有 30 分钟缓存。刚扫码/刚修好时要**传 fresh=true**
+    拿真值，否则可能把 27 分钟前的 FAIL 当成现状告诉用户。
+    参数：fresh 默认 false（走缓存，不打外网）。
     """
-    return _wrap(_get_framework_health)
+    return _wrap(_get_framework_health, fresh)
+
+
+@mcp.tool()
+def get_jobs(status: str = "") -> str:
+    """任务中心全量任务（33 个）的状态、依赖就绪情况、最近成功时间。
+
+    什么时候用：回答「任务都按时跑了吗」「哪些任务没跑」「谁卡住了谁」。
+    这是回答运维问题的主力工具 —— get_task_runs 只覆盖编排器/挖矿/复盘 3 个。
+    参数：status 可填 OK / WARN / FAIL / IDLE / DISABLED 过滤，留空取全部。
+    注意：IDLE = 没有落盘记录，**不代表没跑**；DISABLED = 已停用（如 GP 挖矿熔断）。
+    """
+    return _wrap(_get_jobs, status)
+
+
+@mcp.tool()
+def get_selfcheck(fresh: bool = False) -> str:
+    """进程自检六项：schema / 数据库写锁 / 分析库可读 / 核心表非空 / 调度线程 / 行情新鲜度。
+
+    什么时候用：怀疑「接口都 200 但活没干成」时先查这个。
+    这里有 FAIL 一定是本进程有问题；这里全 OK **不代表业务健康**（还要看
+    get_framework_health 和 get_jobs）。
+    参数：fresh=true 跳过 60 秒缓存重新实测。
+    """
+    return _wrap(_get_selfcheck, fresh)
+
+
+@mcp.tool()
+def get_health_report() -> str:
+    """规则化健康报告：健康分（满分 100）+ 各层规则的实测值与阈值。
+
+    什么时候用：回答「整体打几分」「哪条规则不达标」。
+    ⚠️ 这份报告读数据库规则，**不含微信读书凭证等外部依赖** ——
+    别拿它当「一切正常」的证明，外部依赖看 get_framework_health 的运行时层。
+    """
+    return _wrap(_get_health_report)
+
+
+@mcp.tool()
+def get_kline(symbol: str, limit: int = 20, adj: str = "hfq") -> str:
+    """某只股票的日线：开高低收 + 成交量 + 成交额。
+
+    什么时候用：回答「这只票最近怎么走的」「现在什么价位」。
+    ⚠️ 单位：volume 是**手**、amount 是**千元**。
+    参数：symbol 例 sh600519 / sz000001（要带交易所前缀）；limit 默认 20，上限 120；
+    adj 默认 hfq（后复权，跨期可比），可填 qfq / none —— 说趋势时必须说明用的哪种。
+    """
+    return _wrap(_get_kline, symbol, limit, adj)
+
+
+@mcp.tool()
+def get_valuation(symbol: str, limit: int = 20) -> str:
+    """个股估值时序：PE(TTM) / PB / 总市值 / 流通市值 / 换手率，按日期升序。
+
+    什么时候用：回答「这只票现在 PE 多少」「估值在什么分位」「历史上贵不贵」。
+    ⚠️ 单位：total_mv / circ_mv 是**亿元**。字段为 null = 当时没数据，不是 0。
+    ⚠️ 这是**时点序列**，不是最新快照；要最新价看 get_quote。
+    ⚠️ 做回测/因子研究时必须用本接口按 trade_date 取 PIT —— 用 stocks 快照是前视偏差
+       （2026-10-08 实测：hs300_enhanced 因此虚增 1.25pp）。
+    参数：symbol 例 sh600519 / sz000001；北交所 920017 或 920017.BJ 都认；limit 默认 20，上限 120。
+    返回空数组 = 库内没这只票的估值（不是「查不到」的意思歧义，要如实说）。
+    """
+    return _wrap(_get_valuation, symbol, limit)
+
+
+@mcp.tool()
+def get_quote(symbol: str) -> str:
+    """收盘行情快照：最新价、涨跌幅、快照时间。
+
+    什么时候用：回答「这只票现在多少」「今天涨跌多少」。
+    ⚠️ 这是**收盘快照**不是实时逐笔，updated_at 通常是最近一个交易日收盘后。
+    参数：symbol 例 sh600519。
+    """
+    return _wrap(_get_quote, symbol)
+
+
+@mcp.tool()
+def get_positions(strategy: str = "") -> str:
+    """实盘/模拟持仓明细。
+
+    什么时候用：回答「我现在拿着什么」「仓位多少」。
+    注意：返回空数组是**事实**（当前没有持仓），要如实说，不要说成「没查到」。
+    参数：strategy 可按策略过滤，留空取全部。
+    """
+    return _wrap(_get_positions, strategy)
+
+
+@mcp.tool()
+def list_factors(status: str = "") -> str:
+    """因子注册表：已登记因子的名称、表达式、分类、状态、IC 均值。
+
+    什么时候用：回答「有哪些因子」「这个因子登记了吗」「它的 IC 多少」。
+    ⚠️ 这是**注册表**，不是每日因子截面（factor_daily 没有查询接口）；
+    ic_mean 为空 = 该因子还没做过 IC 检验。
+    参数：status 可填 enabled / disabled 过滤。
+    """
+    return _wrap(_list_factors, status)
+
+
+@mcp.tool()
+def search_articles(q: str = "", mp_id: str = "", since_days: int = 0, limit: int = 10) -> str:
+    """公众号正文库全文检索：标题、摘要、发布时间、原文链接。
+
+    什么时候用：回答「最近公众号在聊什么」「有没有人写过这个话题」。
+    ⚠️ 采集只能拿到每个号**最新一篇**，历史靠合集回补 ——
+    搜不到旧文章不代表没发过，回答时要说清这个限制。
+    参数：q 关键词；mp_id 限定某个号；since_days 限定近 N 天；limit 默认 10，上限 30。
+    """
+    return _wrap(_search_articles, q, mp_id, since_days, limit)
+
+
+@mcp.tool()
+def get_article(art_id: str) -> str:
+    """单篇公众号正文全文（先 search_articles 拿到 id）。
+
+    什么时候用：用户要看某篇具体内容，或需要引用原文。
+    参数：art_id 例 MP_WXS_3095693216_KjiijnYZjdHbX5t4HRFyeQ。
+    """
+    return _wrap(_get_article, art_id)
 
 
 @mcp.tool()
@@ -726,6 +1058,15 @@ _SELFTEST: list[tuple[str, tuple, dict]] = [
     ("get_research_card", (), {"card_id": 1}),
     ("list_paper_tasks", (), {}),
     ("get_framework_health", (), {}),
+    ("get_jobs", (), {}),
+    ("get_selfcheck", (), {}),
+    ("get_health_report", (), {}),
+    ("get_kline", ("sh600519",), {"limit": 3}),
+    ("get_valuation", ("sh600519",), {"limit": 3}),
+    ("get_quote", ("sh600519",), {}),
+    ("get_positions", (), {}),
+    ("list_factors", (), {}),
+    ("search_articles", (), {"limit": 2}),
     ("get_latest_digest", (), {}),
     ("get_task_runs", (), {"limit": 3}),
     ("get_table_freshness", (), {"limit": 5}),
@@ -742,6 +1083,16 @@ _TOOL_PATHS: dict[str, str] = {
     "get_research_card": "/research/cards",
     "list_paper_tasks": "/paper/tasks",
     "get_framework_health": "/monitor/framework-health",
+    "get_jobs": "/monitor/jobs",
+    "get_selfcheck": "/monitor/selfcheck",
+    "get_health_report": "/monitor/health-report",
+    "get_kline": "/market/kline/{symbol}",
+    "get_valuation": "/market/valuation/{symbol}",
+    "get_quote": "/market/quote/{symbol}",
+    "get_positions": "/live/positions",
+    "list_factors": "/factor/registry",
+    "search_articles": "/wechat/articles",
+    "get_article": "/wechat/article/{art_id}",
     "get_latest_digest": "/factor/brief-digest/latest",
     # 复合来源：agent/state + auto/status 两张表一起读
     "get_task_runs": "/agent/state",

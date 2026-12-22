@@ -15,8 +15,9 @@ import sys
 import threading
 import time
 from datetime import date, datetime
+from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 
@@ -53,14 +54,22 @@ def _dir_size_mb(path: str) -> float:
     return round(total / 1024 / 1024, 1)
 
 
+def _db_paths() -> tuple[str, str]:
+    """两库真实路径。SQLite 由 DUCKDB_PATH 同目录推导（迁移铁律：两库须同目录）。"""
+    from app.config import DUCKDB_PATH
+
+    ddb = Path(DUCKDB_PATH)
+    return str(ddb.parent / "quant_dev.db"), str(ddb)
+
+
 def _table_counts_sqlite() -> dict:
     import sqlite3
 
-    db_path = os.path.join(_DATA_DIR, "quant_dev.db")
+    db_path, _ = _db_paths()
     out: dict[str, int] = {}
     if not os.path.exists(db_path):
         return out
-    con = sqlite3.connect(db_path)
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5)
     try:
         for (t,) in con.execute(
             "select name from sqlite_master where type='table' and name not like 'sqlite_%' order by name"
@@ -75,15 +84,23 @@ def _table_counts_sqlite() -> dict:
 
 
 def _table_counts_duckdb() -> dict:
-    from app.services import duckdb_store
+    import duckdb
 
-    out = {}
-    for t in ("kline_daily", "index_kline_daily", "fundamentals_history", "stocks",
-              "index_membership", "factor_daily"):
-        try:
-            out[t] = duckdb_store.count(t)
-        except Exception:  # noqa: BLE001
-            out[t] = -1
+    _, ddb_path = _db_paths()
+    if not os.path.exists(ddb_path):
+        return {}
+    out: dict[str, int] = {}
+    con = duckdb.connect(ddb_path, read_only=True)
+    try:
+        for (t,) in con.execute(
+            "select table_name from information_schema.tables order by table_name"
+        ).fetchall():
+            try:
+                out[t] = con.execute(f'select count(*) from "{t}"').fetchone()[0]
+            except Exception:  # noqa: BLE001
+                out[t] = -1
+    finally:
+        con.close()
     return out
 
 
@@ -220,17 +237,20 @@ def timeline_endpoint(days: int = 1, fresh: bool = False):
 
 
 @router.get("/framework-health")
-def framework_health_endpoint():
-    """框架四层体检（调度 / 编排 / 数据 / 研究）—— 驾驶舱状态带的数据源。
+def framework_health_endpoint(fresh: bool = Query(False, description="绕过凭证项 30 分钟缓存重新实测")):
+    """框架五层体检（调度 / 编排 / 数据 / 研究 / 运行时）—— 驾驶舱状态带的数据源。
 
     与 scripts/daily_health.py 同源（app.services.framework_health），
     命令行和页面看到的结论一致。
+
+    `fresh=true` 只影响「微信读书凭证」一项：它默认缓存 30 分钟（看门狗每 10 分钟
+    体检一次，不能每次都打外网），刚扫码修好时缓存里还是旧的 FAIL。
     """
     from app.services.framework_health import framework_health
 
     db = SessionLocal()
     try:
-        return framework_health(db)
+        return framework_health(db, fresh=fresh)
     finally:
         db.close()
 
@@ -355,6 +375,16 @@ def pipeline_run_now():
     """
     if _running_pipeline["locked"]:
         return {"ok": False, "error": "已有管道在运行中"}
+    # 🔴 跨入口互斥：只查自己的锁防不住任务中心同时触发 ETL（2026-11-16 19:17 事故）。
+    try:
+        from app.services import job_center
+
+        busy = job_center.pipeline_busy()
+        if busy:
+            return {"ok": False, "error": f"管道已被占用：{busy}"}
+    except Exception:  # noqa: BLE001
+        pass
+    _running_pipeline["locked"] = True  # 🔴 必须在起线程前占位，否则任务中心看不到
 
     code = (
         "from app.datahub.runner import run_pipeline;"
@@ -368,7 +398,6 @@ def pipeline_run_now():
     def _bg():
         from app.core.subproc import run_with_timeout
 
-        _running_pipeline["locked"] = True
         try:
             proc = run_with_timeout(
                 [sys.executable, "-c", code], timeout=3600, cwd=backend, env=env,
@@ -386,6 +415,96 @@ def pipeline_run_now():
 
     threading.Thread(target=_bg, daemon=True).start()
     return {"ok": True, "mode": "subprocess"}
+
+
+@router.get("/pipeline/runs")
+def pipeline_runs(limit: int = 12):
+    """最近 N 次管道运行 + 每步明细（含失败原因）。步骤图直接用这个接口。"""
+    n = max(1, min(int(limit), 50))
+    with SessionLocal() as db:
+        runs = db.execute(
+            select(PipelineRun).order_by(PipelineRun.id.desc()).limit(n)
+        ).scalars().all()
+        rids = [r.id for r in runs]
+        logs = (db.execute(select(PipelineStepLog).where(PipelineStepLog.run_id.in_(rids))
+                           .order_by(PipelineStepLog.id)).scalars().all() if rids else [])
+    by_run: dict[int, list[dict]] = {}
+    for s in logs:
+        by_run.setdefault(s.run_id, []).append({
+            "name": s.name, "status": s.status, "rows": s.rows or 0,
+            "duration_sec": s.duration_sec or 0, "message": s.message or "",
+            "started_at": str(s.started_at) if s.started_at else None,
+            "finished_at": str(s.finished_at) if s.finished_at else None,
+        })
+    from app.datahub.runner import STEPS
+    order = [name for name, _ in STEPS]
+    return {
+        "order": order,
+        "runs": [{
+            "run_id": r.id, "trigger": r.trigger, "status": r.status,
+            "started_at": str(r.started_at) if r.started_at else None,
+            "finished_at": str(r.finished_at) if r.finished_at else None,
+            "error": r.error or "",
+            "steps": by_run.get(r.id, []),
+        } for r in runs],
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+@router.post("/pipeline/steps/{step}/run")
+def pipeline_step_run(step: str):
+    """只重跑一个管道步骤（子进程 + 硬超时，run_pipeline 的 only 参数）。
+
+    每步都是幂等的增量补数；单步重跑会生成一条只含该步的 run 记录，
+    不覆盖历史，方便回溯「什么时候重跑过哪一步」。
+    """
+    from app.datahub.runner import STEPS
+
+    names = [name for name, _ in STEPS]
+    if step not in names:
+        raise HTTPException(status_code=404, detail=f"未知步骤：{step}")
+    if _running_pipeline["locked"]:
+        return {"ok": False, "error": "已有管道在运行中，请等本轮结束"}
+    # 🔴 同上：单步重跑也会写 SQLite，必须与任务中心 ETL 互斥
+    try:
+        from app.services import job_center
+
+        busy = job_center.pipeline_busy()
+        if busy:
+            return {"ok": False, "error": f"管道已被占用：{busy}"}
+    except Exception:  # noqa: BLE001
+        pass
+    _running_pipeline["locked"] = True  # 起线程前占位
+
+    code = (
+        "from app.datahub.runner import run_pipeline;"
+        f"rid = run_pipeline('manual:step:{step}', only={[step]!r}, stop_on_fail=False);"
+        "print('PIPELINE_RID', rid, flush=True)"
+    )
+    backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = backend
+
+    def _bg() -> None:
+        from app.core.subproc import run_with_timeout
+
+        try:
+            proc = run_with_timeout(
+                [sys.executable, "-c", code], timeout=1800, cwd=backend, env=env,
+            )
+            rid = (re.search(r"PIPELINE_RID\s+(\d+)", proc.stdout or "") or [None, None])[1]
+            logger.info("单步重跑完成 step=%s run_id=%s rc=%s", step, rid, proc.returncode)
+        except subprocess.TimeoutExpired:
+            logger.error("单步重跑超时 step=%s，已终止子进程", step)
+            from app.core.data_scheduler import _mark_zombie_runs_failed
+            _mark_zombie_runs_failed()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("单步重跑失败 step=%s：%s", step, str(e)[:160])
+        finally:
+            _running_pipeline["locked"] = False
+
+    threading.Thread(target=_bg, daemon=True).start()
+    return {"ok": True, "step": step, "mode": "subprocess"}
 
 
 # ——— 一键修复：把「资产清单里的异常项」翻译成可执行的修复动作 ———
@@ -870,3 +989,213 @@ def credentials_endpoint():
         },
         "items": items,
     }
+
+
+# ==================== 库表结构浏览（数据管道页「数据模型」） ====================
+_SCHEMA_CACHE: dict = {"at": 0.0, "data": None}
+
+
+def _safe_table(db: str, table: str) -> bool:
+    """表名必须出现在真实清单里，防止 SQL 注入。"""
+    if db not in ("sqlite", "duckdb"):
+        return False
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table or ""):
+        return False
+    info = _SCHEMA_CACHE.get("data") or {}
+    return table in {t["name"] for t in info.get(db, {}).get("tables", [])}
+
+
+def _build_schema() -> dict:
+    import sqlite3
+    import duckdb
+    from app.table_labels import label_of
+
+    sqlite_path, ddb_path = _db_paths()
+    result: dict = {}
+
+    # —— SQLite ——
+    info: dict = {"path": sqlite_path, "size_mb": 0, "tables": []}
+    if os.path.exists(sqlite_path):
+        info["size_mb"] = round(os.path.getsize(sqlite_path) / 1024 / 1024, 1)
+        con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True, timeout=5)
+        try:
+            names = [r[0] for r in con.execute(
+                "select name from sqlite_master where type='table' "
+                "and name not like 'sqlite_%' order by name").fetchall()]
+            for t in names:
+                cols = [{"name": r[1], "type": r[2] or "", "pk": bool(r[5])}
+                        for r in con.execute(f'PRAGMA table_info("{t}")').fetchall()]
+                idx = sorted({r[1] for r in con.execute(f'PRAGMA index_list("{t}")').fetchall()
+                              if r[1] and not r[1].startswith("sqlite_autoindex")})
+                try:
+                    rows = con.execute(f'select count(*) from "{t}"').fetchone()[0]
+                except Exception:  # noqa: BLE001
+                    rows = -1
+                # 最新日期（探测常见列，取到就带上，供页面显示新鲜度）
+                latest = None
+                for col in ("trade_date", "date", "report_date", "ann_date", "updated_at", "created_at"):
+                    if any(c["name"] == col for c in cols):
+                        try:
+                            latest = con.execute(
+                                f'select max("{col}") from "{t}"').fetchone()[0]
+                            if latest is not None:
+                                latest = str(latest)[:19]
+                                break
+                        except Exception:  # noqa: BLE001
+                            pass
+                label, note = label_of(t)
+                info["tables"].append({"name": t, "label": label, "note": note,
+                                       "rows": rows, "columns": cols,
+                                       "indexes": idx, "latest": latest})
+        finally:
+            con.close()
+    result["sqlite"] = info
+
+    # —— DuckDB ——
+    info = {"path": ddb_path, "size_mb": 0, "tables": []}
+    if os.path.exists(ddb_path):
+        info["size_mb"] = round(os.path.getsize(ddb_path) / 1024 / 1024, 1)
+        con = duckdb.connect(ddb_path, read_only=True)
+        try:
+            names = [r[0] for r in con.execute(
+                "select table_name from information_schema.tables order by table_name").fetchall()]
+            idx_map: dict[str, list[str]] = {}
+            for tbl, idx_name in con.execute(
+                "select table_name, index_name from duckdb_indexes()").fetchall():
+                idx_map.setdefault(tbl, []).append(idx_name)
+            for t in names:
+                cols = [{"name": r[0], "type": r[1] or "", "pk": False}
+                        for r in con.execute(
+                    "select column_name, data_type from information_schema.columns "
+                    "where table_name = ? order by ordinal_position", (t,)).fetchall()]
+                try:
+                    rows = con.execute(f'select count(*) from "{t}"').fetchone()[0]
+                except Exception:  # noqa: BLE001
+                    rows = -1
+                latest = None
+                for col in ("trade_date", "date", "report_date", "ann_date"):
+                    if any(c["name"] == col for c in cols):
+                        try:
+                            latest = con.execute(
+                                f'select max("{col}") from "{t}"').fetchone()[0]
+                            if latest is not None:
+                                latest = str(latest)[:19]
+                                break
+                        except Exception:  # noqa: BLE001
+                            pass
+                label, note = label_of(t)
+                info["tables"].append({"name": t, "label": label, "note": note,
+                                       "rows": rows, "columns": cols,
+                                       "indexes": idx_map.get(t, []), "latest": latest})
+        finally:
+            con.close()
+    result["duckdb"] = info
+    result["note"] = ("SQLite = 唯一写库；DuckDB = ETL 末尾同步的只读分析副本。"
+                      "两库都在容器 /dbdata（named volume），宿主 Finder 看不到。")
+    return result
+
+
+@router.get("/schema")
+def monitor_schema(force: bool = False):
+    """列出两库全部表的结构（行数/列/索引/最新日期）。30 秒缓存。"""
+    now = time.time()
+    if force or not _SCHEMA_CACHE["data"] or now - _SCHEMA_CACHE["at"] > 30:
+        try:
+            _SCHEMA_CACHE["data"] = _build_schema()
+            _SCHEMA_CACHE["at"] = now
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("monitor schema build failed")
+            raise HTTPException(status_code=500, detail=str(exc))
+    return _SCHEMA_CACHE["data"]
+
+
+@router.get("/schema/preview")
+def monitor_schema_preview(db: str, table: str, limit: int = 20):
+    """预览一张表的前 N 行（只读，limit≤100，表名白名单）。"""
+    if not _SCHEMA_CACHE["data"]:
+        monitor_schema()
+    if not _safe_table(db, table):
+        raise HTTPException(status_code=400, detail="非法表名或数据库")
+    limit = max(1, min(int(limit), 100))
+    sqlite_path, ddb_path = _db_paths()
+    try:
+        if db == "sqlite":
+            import sqlite3
+
+            con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True, timeout=5)
+            con.row_factory = sqlite3.Row
+            try:
+                rows = [dict(r) for r in con.execute(
+                    f'select * from "{table}" limit {limit}').fetchall()]
+            finally:
+                con.close()
+        else:
+            import duckdb
+
+            con = duckdb.connect(ddb_path, read_only=True)
+            try:
+                cur = con.execute(f'select * from "{table}" limit {limit}')
+                cols = [d[0] for d in cur.description]
+                rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+            finally:
+                con.close()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc))
+    # 大字段截断，防止预览把前端撑爆
+    for r in rows:
+        for k, v in list(r.items()):
+            if isinstance(v, (bytes, bytearray)):
+                r[k] = f"<binary {len(v)} bytes>"
+            elif isinstance(v, str) and len(v) > 300:
+                r[k] = v[:300] + "…"
+    return {"db": db, "table": table, "limit": limit, "rows": rows}
+
+
+# ==================== 统一任务中心（Airflow 式任务监控） ====================
+@router.get("/jobs")
+def monitor_jobs(force: bool = False):
+    """全部定时任务的统一状态快照（分组 / 上次运行 / 下次 / 状态 / 运行中）。"""
+    from app.services import job_center
+
+    try:
+        return job_center.list_jobs(force=force)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("job center list failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/jobs/history")
+def monitor_jobs_history(job_id: str | None = None, limit: int = 50):
+    """手动触发的运行历史（落盘，容器重启不丢）。"""
+    from app.services import job_center
+
+    return job_center.history(limit=limit, job_id=job_id)
+
+
+@router.post("/jobs/{job_id}/run")
+def monitor_job_run(job_id: str, force: bool = False, cascade: bool = False):
+    """手动触发任务。默认校验依赖；force 忽略依赖；cascade 带上游按拓扑序重跑。"""
+    from app.services import job_center
+
+    try:
+        return job_center.trigger(job_id, force=force, cascade=cascade)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/jobs/graph")
+def monitor_job_graph():
+    """任务依赖图（节点 / 边 / 拓扑序）。"""
+    from app.services import job_center
+
+    return job_center.dependency_graph()
+
+
+@router.get("/jobs/grid")
+def monitor_job_grid(days: int = 7):
+    """任务 × 最近 N 天运行矩阵（落盘历史，容器重启不丢）。"""
+    from app.services import job_center
+
+    return job_center.grid(days=days)

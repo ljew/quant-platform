@@ -23,14 +23,15 @@ none  原始价：不做调整，含除权跳变。仅用于展示真实成交�
 """
 from __future__ import annotations
 
-import os
-
 import duckdb
 import pandas as pd
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__)))))
-DUCKDB_DB = os.path.join(_PROJECT_ROOT, "data", "quant.duckdb")
+from app.config import DUCKDB_PATH
+
+# 🔴 必须走 config：库已从 virtiofs 迁到 named volume（/dbdata）。
+# 2026-11-17 漏改这里，factor_ic 一调用就报「database does not exist」，
+# 藏了 20 天无人发现（因为没有任何监控覆盖取价层）。
+DUCKDB_DB = str(DUCKDB_PATH)
 
 ADJUSTS = ("hfq", "qfq", "none")
 

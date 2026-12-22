@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select, func
 
@@ -23,6 +23,7 @@ from app.models import (
     IndexMembership,
     KlineDaily,
     PipelineRun,
+    ResearchRun,
 )
 
 # ============ 指标检查器：metric -> fn(db, params) -> (num_value, display) ============
@@ -55,9 +56,43 @@ def _pipeline_last_status(db, params) -> tuple[float, str]:
     r = db.execute(select(PipelineRun).order_by(PipelineRun.id.desc()).limit(1)).scalar()
     if not r:
         return 0.0, "从未运行"
-    mins = int((datetime.utcnow() - r.started_at).total_seconds() / 60) if r.started_at else 9999
-    ok = 1.0 if (r.status in ("SUCCESS", "RUNNING") and mins <= 2880) else 0.0
-    return ok, f"#{r.id} {r.status} ({mins} 分钟前)"
+    if not r.started_at:
+        return 0.0, f"#{r.id} {r.status}（无时间戳）"
+    # 🔴 原判据是固定 2880 分钟（48h）：周五 17:30 跑完，周一早上看必然超期，
+    # 把正常的跨周末状态误判成 error。改为按交易日比对 —— 复用 selfcheck 的口径
+    # （19:00 前算上一个交易日），与「行情新鲜度」保持一致。
+    mins = int((datetime.utcnow() - r.started_at).total_seconds() / 60)  # started_at 是 UTC
+    local_date = (r.started_at + timedelta(hours=8)).date()
+    try:
+        from app.services.selfcheck import _expected_data_date
+
+        exp = _expected_data_date()
+    except Exception:  # noqa: BLE001
+        exp = None
+    fresh = exp is None or local_date >= exp
+    ok = 1.0 if (r.status in ("SUCCESS", "RUNNING") and fresh) else 0.0
+    tail = "" if fresh else f"，应已到 {exp}"
+    return ok, f"#{r.id} {r.status} ({mins} 分钟前{tail})"
+
+
+def _orchestrator_last_status(db, params) -> tuple[float, str]:
+    """最近一次研究编排是否成功。
+
+    2026-12-01：编排 #336 FAILED（撞 SQLite 写锁）导致信号断供一天，但健康分
+    仍是 100 —— 规则引擎只查 PipelineRun，不查 ResearchRun。编排是信号/研报的
+    上游，失败必须拉低健康分。18 小时内失败判 0（与 framework_health 同口径），
+    更早的历史失败放行，避免老库长期挂着一条失败 Rule 永远扣分。
+    """
+    r = db.execute(select(ResearchRun)
+                   .where(ResearchRun.status != "CANCELLED")
+                   .order_by(ResearchRun.id.desc()).limit(1)).scalar()
+    if not r:
+        return 0.0, "从未运行"
+    hours = (datetime.now() - (r.finished_at or r.started_at)).total_seconds() / 3600 if (
+        r.finished_at or r.started_at) else 9999
+    ok = 1.0 if (r.status == "SUCCESS" or (r.status == "RUNNING" and hours <= 2)
+                 or (r.status == "FAILED" and hours > 18)) else 0.0
+    return ok, f"#{r.id} {r.status} ({hours:.1f} 小时前)"
 
 
 def _bronze_files(db, params) -> tuple[float, str]:
@@ -96,6 +131,7 @@ METRICS = {
     "table_rows": lambda db, p: _table_rows(db, p.get("table")),
     "pipeline_fail_count": _pipeline_fail_count,
     "pipeline_last_status": _pipeline_last_status,
+    "orchestrator_last_status": _orchestrator_last_status,
     "bronze_files": _bronze_files,
     "quality_report_age": _quality_report_age,
     "component_snapshot": _component_snapshot,
@@ -106,6 +142,7 @@ METRIC_DOCS = {
     "table_rows": "表行数下限（params: table）",
     "pipeline_fail_count": "管道失败次数上限（params: recent_runs）",
     "pipeline_last_status": "管道最近一次运行须成功",
+    "orchestrator_last_status": "研究编排最近一次须成功（18 小时内失败判异常）",
     "bronze_files": "Bronze 分区 Parquet 文件数（params: dataset）",
     "quality_report_age": "质检报告距今天数",
     "component_snapshot": "成分快照当月更新",
@@ -128,6 +165,7 @@ DEFAULT_RULES = [
     ("collect", "K线数据量", "table_rows", {"table": "kline_daily"}, ">=", 1000000, "warn"),
     ("collect", "Bronze 分区文件", "bronze_files", {}, ">=", 1, "warn"),
     ("collect", "数据管道最近运行", "pipeline_last_status", {}, "==", 1, "error"),
+    ("collect", "研究编排最近运行", "orchestrator_last_status", {}, "==", 1, "error"),
     ("process", "因子覆盖率", "table_rows", {"table": "factor_daily"}, ">=", 1000, "error"),
     ("process", "成分快照月更", "component_snapshot", {}, "==", 1, "warn"),
     ("process", "管道近期失败数", "pipeline_fail_count", {"recent_runs": 10}, "==", 0, "warn"),
@@ -139,15 +177,20 @@ def ensure_default_rules() -> None:
     init_db()
     db = SessionLocal()
     try:
-        n = db.execute(select(func.count()).select_from(HealthRule)).scalar() or 0
-        if n > 0:
-            return
+        # 幂等补插：老库已有规则时不能直接 return，否则新增规则（如 2026-12-01
+        # 的「研究编排最近运行」）永远进不了库、健康分照旧 100 漏报编排失败。
+        existing = {r[0] for r in db.execute(select(HealthRule.name)).all()}
+        added = 0
         for layer, name, metric, params, comp, th, level in DEFAULT_RULES:
+            if name in existing:
+                continue
             db.add(HealthRule(name=name, layer=layer, metric=metric,
                               params=json.dumps(params, ensure_ascii=False),
                               comparator=comp, threshold=th, level=level,
                               weight=1.0, enabled=1))
-        db.commit()
+            added += 1
+        if added:
+            db.commit()
     finally:
         db.close()
 

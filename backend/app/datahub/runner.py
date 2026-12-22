@@ -595,7 +595,7 @@ def step_sync_duckdb(db) -> int:
     和「绿着干了活」在页面上长得一模一样 —— 2026-11-11 分析库冻结 26 小时
     却没人发现，就是栽在这。
     """
-    from app.services.duckdb_sync import sync_all
+    from app.services.duckdb_sync import sync_all, ANALYTIC_TABLES
 
     try:
         res = sync_all()
@@ -604,7 +604,16 @@ def step_sync_duckdb(db) -> int:
         _STEP_STATS.setdefault("sync_duckdb", {})["note"] = note
         print(f"[sync_duckdb] {note}", flush=True)
         return 0
-    return int(sum(v[1] for v in res.values()))
+    if not res:
+        # 指纹一致整表跳过：不能只报 0 行（历史上「0 行绿着但分析库冻结」坑过），
+        # 明确写出跳过了哪些表，让这一步在步骤图上一眼可辨。
+        _STEP_STATS.setdefault("sync_duckdb", {})["note"] = "指纹一致，8 张表未搬运"
+        return 0
+    moved = int(sum(v[1] for v in res.values()))
+    if len(res) < len(ANALYTIC_TABLES):
+        _STEP_STATS.setdefault("sync_duckdb", {})["note"] = (
+            f"仅变更的 {len(res)} 张表搬运，其余指纹一致跳过")
+    return moved
 
 
 def step_compute_factors(db) -> int:
@@ -931,11 +940,24 @@ def run_pipeline(trigger: str = "manual", only: list[str] | None = None,
                 continue
             log = PipelineStepLog(run_id=run_id, name=name, status="OK")
             t0 = time.time()
+            c0 = time.process_time()   # 实际吃到的 CPU 时间，用来识别「被睡眠冻结」
             log.started_at = datetime.now()   # 本地 naive，与 run.finished_at 同口径
             try:
                 _STEP_STATS.pop(name, None)
                 rows = int(fn(db) or 0)
                 log.rows = rows
+                # 🔴 2026-12-11：识别「机器睡眠把进程冻住」。
+                # 实测 compute_factors 纯 CPU 只需 3.7s，但 12-08 08:00 那轮记了 2571s。
+                # pmset 日志显示那段时间机器每 45 秒睡/醒一次，进程被反复冻结。
+                # 关键判据：wall-clock 远大于 CPU 时间 = 进程没在跑，不是算法慢。
+                # 不标出来的话，页面上「2571s」会被当成性能问题去优化，方向完全错。
+                wall = time.time() - t0
+                cpu = time.process_time() - c0
+                if wall > 60 and cpu < wall * 0.2:
+                    _STEP_STATS.setdefault(name, {})["note"] = (
+                        f"⚠ 疑似机器睡眠冻结：墙钟 {wall:.0f}s 但只吃到 {cpu:.0f}s CPU，"
+                        f"实际计算约 {cpu:.0f}s")
+                    logger.warning("步骤 %s 疑似被睡眠冻结：wall=%.0fs cpu=%.0fs", name, wall, cpu)
                 # 步骤上报的细粒度统计（限流/失败明细）
                 st = _STEP_STATS.pop(name, None)
                 errs = (st or {}).get("errors") or []
@@ -980,15 +1002,32 @@ def run_pipeline(trigger: str = "manual", only: list[str] | None = None,
                 log.message = f"{type(e).__name__}: {e} {traceback.format_exc()[-300:]}"
                 steps_fail += 1
                 first_error = first_error or str(e)
-                db.add(log)
-                db.commit()
+                # 🔴 步骤里失败的事务必须先回滚，否则 session 停在 pending 状态，
+                # 下面 commit 会二次抛错并逃出 for 循环 → 跳过 run_row 收尾 → 永久 RUNNING 僵尸 run。
+                try:
+                    db.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    db.add(log)
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("步骤 %s 失败日志落盘异常: %s", name, str(exc)[:200])
                 if stop_on_fail:
                     break
             finally:
                 log.duration_sec = round(time.time() - t0, 2)
                 log.finished_at = datetime.now()
-                db.add(log)
-                db.commit()
+                # 🔴 这里绝不能让异常逃出循环（同样会造成僵尸 run），失败只告警。
+                try:
+                    db.add(log)
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("步骤 %s 日志落盘异常: %s", name, str(exc)[:200])
+                    try:
+                        db.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
         run_row.status = "FAILED" if steps_fail else ("SUCCESS" if steps_ok else "SKIPPED")
         run_row.finished_at = datetime.utcnow()
         run_row.error = first_error
