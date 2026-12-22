@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import logging
 import os
@@ -33,6 +34,72 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
 
 # Cookie 失效的错误码（-2041 是「接口只给最新一篇」的老问题，不算失效，但一并提示）
 EXPIRED_CODES = {-2010, -2011, -2012}
+
+# 🔴 2026-12-11 根因修正：之前「凭证 -2012 只能重新扫码」的结论是**错的**。
+#
+# 真相：`/api/user/config` 的响应会 `Set-Cookie: wr_skey=<新值>`（Max-Age 30 天），
+# 服务端只认**最新那个 skey**，旧 skey 立即作废。浏览器会自动应用这个 Set-Cookie，
+# 而我们用 `Cookie:` 请求头手工拼 cookie —— **响应里的 Set-Cookie 被直接丢掉**，
+# 于是永远拿着已轮换作废的旧 skey 去请求正文接口 → 恒定 -2012。
+#
+# 实测（同一份 cookie 文件，同一分钟内）：
+#   裸 header  直取正文        → -2012
+#   裸 header  先 config 再取  → 仍是 -2012（Set-Cookie 被丢）
+#   cookie jar 先 config 再取  → 正文 OK（jar 自动应用了新 skey）
+#   真实浏览器                  → 正文 OK
+# 所以 12-07 15:13 扫码后能用、20:40 就"失效"，不是会话死了，是 skey 轮换了而我们没跟上。
+#
+# 修法：统一走 cookie jar，并且**每次取正文前先打一次 /api/user/config 拿新 skey**。
+SESSION_WARMUP = "https://weread.qq.com/api/user/config"
+
+
+def _opener_with_jar(raw) -> tuple[urllib.request.OpenerDirector, http.cookiejar.CookieJar]:
+    """把 cookie 数组灌进 jar，返回 (opener, jar)。
+
+    必须用 jar 而不是拼 header：只有 jar 会应用响应里的 Set-Cookie，
+    而 weread 正是靠 Set-Cookie 轮换 skey 的（见上方注释）。
+    """
+    jar = http.cookiejar.CookieJar()
+    # 显式绕过代理：本机/容器走 HTTP_PROXY 会拿到 502，历史上已踩过多次。
+    op = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar), urllib.request.ProxyHandler({}))
+    if isinstance(raw, str):
+        # 纯 `k=v; k=v` 字符串：没有 domain 信息，一律按 .weread.qq.com 灌
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k:
+                jar.set_cookie(http.cookiejar.Cookie(
+                    0, k, v, None, False, ".weread.qq.com", True, True, "/",
+                    True, False, None, False, None, None, {}))
+    else:
+        for c in raw or []:
+            if not c.get("name"):
+                continue
+            jar.set_cookie(http.cookiejar.Cookie(
+                0, c["name"], str(c.get("value", "")), None, False,
+                c.get("domain") or ".weread.qq.com", True, True,
+                c.get("path") or "/", True, False, None, False, None, None, {}))
+    return op, jar
+
+
+def _warm(op: urllib.request.OpenerDirector) -> bool:
+    """打一次 /api/user/config，让 jar 吃下服务端轮换的新 skey。
+
+    返回是否成功。失败不抛 —— 预热失败时后续请求自然会报错，交给上层判定。
+    """
+    try:
+        with op.open(urllib.request.Request(
+                SESSION_WARMUP,
+                headers={"User-Agent": UA, "Referer": "https://weread.qq.com/",
+                         "Accept": "application/json, text/plain, */*"}), timeout=15) as r:
+            r.read()
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("weread 会话预热失败：%s: %s", type(e).__name__, str(e)[:80])
+        return False
 
 
 def _dir() -> Path:
@@ -129,13 +196,16 @@ def probe(raw=None) -> dict:
     if not mp_id:
         return {"ok": False, "code": None, "reason": "feeds.json 里没有公众号", "mp": ""}
 
+    op, jar = _opener_with_jar(raw)
+    warmed = _warm(op)
+
     req = urllib.request.Request(
         f"https://weread.qq.com/api/mp/cover?bookId={mp_id}",
-        headers={"Cookie": cookie_header(raw), "Referer": "https://weread.qq.com/",
+        headers={"Referer": "https://weread.qq.com/",
                  "User-Agent": UA, "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with op.open(req, timeout=15) as r:
             d = json.loads(r.read().decode("utf-8", "ignore"))
     except urllib.error.HTTPError as e:
         if e.code == 499:
@@ -163,10 +233,9 @@ def probe(raw=None) -> dict:
     try:
         req2 = urllib.request.Request(
             f"https://weread.qq.com/web/mp/content?reviewId={review_id}",
-            headers={"Cookie": cookie_header(raw), "Referer": "https://weread.qq.com/",
-                     "User-Agent": UA},
+            headers={"Referer": "https://weread.qq.com/", "User-Agent": UA},
         )
-        with urllib.request.urlopen(req2, timeout=20) as r2:
+        with op.open(req2, timeout=20) as r2:
             body = r2.read().decode("utf-8", "ignore")
     except urllib.error.HTTPError as e:
         if e.code == 499:
@@ -195,8 +264,34 @@ def probe(raw=None) -> dict:
         return {"ok": False, "code": None, "mp": mp_id,
                 "reason": f"正文接口通了但拿不到正文结构（{len(body)} 字节），需要重新登录"}
 
-    return {"ok": True, "code": ec, "mp": mp_id,
+    # skey 被服务端轮换过，把 jar 里的新值写回文件：这样即使不预热，
+    # 下一轮直接用文件里的 cookie 也是有效的（避免"必须先预热"的隐性依赖）。
+    rotated = False
+    try:
+        new_skey = next((c.value for c in jar if c.name == "wr_skey"), None)
+        old_skey = None
+        if isinstance(raw, list):
+            old_skey = next((str(c.get("value")) for c in raw if c.get("name") == "wr_skey"), None)
+        if new_skey and new_skey != old_skey and isinstance(raw, list):
+            for c in raw:
+                if c.get("name") == "wr_skey":
+                    c["value"] = new_skey
+            _atomic_write_cookie(raw)
+            rotated = True
+    except Exception as e:  # noqa: BLE001 — 落盘失败不影响本次探测结论
+        logger.warning("写回轮换后的 skey 失败：%s", str(e)[:80])
+
+    return {"ok": True, "code": ec, "mp": mp_id, "warmed": warmed, "skey_rotated": rotated,
             "reason": f"有效（列表 + 正文都通），最新一篇：{title}"}
+
+
+def _atomic_write_cookie(cookies: list) -> None:
+    """原子写回 cookie 文件（先写 .tmp 再 os.replace），避免采集中途读到半截 JSON。"""
+    p = cookie_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cookies, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def status(check: bool = False) -> dict:

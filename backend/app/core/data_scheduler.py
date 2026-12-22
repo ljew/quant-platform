@@ -143,7 +143,10 @@ def _run_update() -> bool:
     """
     if not _ETL_LOCK.acquire(blocking=False):
         logger.warning("已有 ETL 在本进程内运行，跳过本次触发")
-        return True
+        # 🔴 必须返回 False：任务中心把 True 记成 OK 并写入「今日已成功」，
+        # 下游依赖会据此放行，而本次其实什么都没跑。返回 False 走重试分支
+        # （有 _MAX_RETRY + 放弃今日保护，不会空转），任务中心记 SKIPPED。
+        return False
     try:
         return _run_update_locked()
     finally:
@@ -159,7 +162,7 @@ def _run_update_locked() -> bool:
         # 别的进程（编排的 data 步骤 / 上一轮没退干净的）还在跑：绝不再起一个。
         # 两个 ETL 并行写同一个 SQLite 只会互相锁死，比「今天晚一点」糟得多。
         logger.warning("库中已有 ETL run #%s 在跑，跳过本次触发", busy)
-        return True
+        return False  # 同上：跳过 ≠ 成功，不能让下游依赖误判「上游今日已成功」
 
     # 本文件 …/backend/app/core/data_scheduler.py → dirname×3 = backend/
     backend = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -206,6 +209,7 @@ def _run_update_locked() -> bool:
         elif st.status == "SUCCESS":
             logger.info("datahub 管道完成 run_id=%s", rid)
             _status["last_success"] = datetime.now().isoformat(timespec="seconds")
+            _status["last_error"] = None  # 🔴 成功必须清错误，否则 _judge 见 error 即 FAIL，一次失败永久红
             _backup_async(backend)
             return True
         else:
@@ -226,6 +230,7 @@ def _run_update_locked() -> bool:
         if proc.returncode == 0:
             logger.info("ETL 日更成功:\n%s", proc.stdout[-1200:])
             _status["last_success"] = datetime.now().isoformat(timespec="seconds")
+            _status["last_error"] = None  # 🔴 同上：降级路径成功也要清错误
             _record_fallback_run(True, "", fb_started)
             _backup_async(backend)
             return True

@@ -680,7 +680,21 @@ export const api = {
   setHolidayMode: (mode: "auto" | "on" | "off") =>
     put<HolidayMode>(`/monitor/holiday-mode`, { mode }),
   monitorDataflow: () => get<DataflowReport>(`/monitor/dataflow`),
+  monitorPipelineRun: () => post<{ ok: boolean; error?: string; mode?: string }>("/monitor/pipeline/run", {}),
+  monitorPipelineRuns: (limit = 12) => get<PipelineRunsReport>(`/monitor/pipeline/runs?limit=${limit}`),
+  monitorPipelineStepRun: (step: string) => post<{ ok: boolean; step: string; mode: string; error?: string }>(
+    `/monitor/pipeline/steps/${encodeURIComponent(step)}/run`, {}),
+  monitorJobs: (force = false) => get<JobsReport>(`/monitor/jobs?force=${force}`),
+  monitorJobGrid: (days = 7) => get<JobGridReport>(`/monitor/jobs/grid?days=${days}`),
+  monitorJobHistory: (jobId?: string, limit = 50) =>
+    get<JobRunRec[]>(`/monitor/jobs/history?limit=${limit}${jobId ? `&job_id=${encodeURIComponent(jobId)}` : ""}`),
+  monitorJobRun: (jobId: string, opts?: { force?: boolean; cascade?: boolean }) =>
+    post<{ ok: boolean; run_id: string; job: string; name: string; cascade?: boolean; chain?: string[] }>(
+    `/monitor/jobs/${encodeURIComponent(jobId)}/run?force=${!!opts?.force}&cascade=${!!opts?.cascade}`, {}),
   monitorLineage: () => get<LineageReport>(`/monitor/lineage`),
+  monitorSchema: (force = false) => get<SchemaReport>(`/monitor/schema?force=${force}`),
+  monitorSchemaPreview: (db: string, table: string, limit = 20) =>
+    get<SchemaPreview>(`/monitor/schema/preview?db=${db}&table=${encodeURIComponent(table)}&limit=${limit}`),
   monitorAssets: (force = false) => get<AssetsReport>(`/monitor/assets?force=${force}`),
   // 基金数据管道：看状态 / 应急触发 / 查最近一次输出
   fundPipeline: () => get<FundPipelineStatus>("/fund/pipeline/status"),
@@ -1686,6 +1700,73 @@ export interface DataflowReport {
   scorers: { version: string; desc: string; active: boolean }[];
 }
 
+export interface DepCheckItem {
+  id: string; name: string; mode: string; ok: boolean; reason: string; last_ok?: string;
+}
+export interface DepCheck {
+  job: string; ready: boolean; mode: string;
+  all: DepCheckItem[]; any: DepCheckItem[]; message: string;
+}
+export interface PipelineStepRec {
+  name: string; status: string; rows: number; duration_sec: number;
+  message: string; started_at: string | null; finished_at: string | null;
+}
+export interface PipelineRunRec {
+  run_id: number; trigger: string; status: string;
+  started_at: string | null; finished_at: string | null; error: string;
+  steps: PipelineStepRec[];
+}
+export interface PipelineRunsReport {
+  order: string[]; runs: PipelineRunRec[]; generated_at: string;
+}
+
+export interface JobItem {
+  id: string; name: string; group: string; schedule: string; desc: string;
+  status: "OK" | "WARN" | "FAIL" | "RUNNING" | "IDLE" | "DISABLED";
+  enabled: boolean | null;
+  last_run: string | null; last_ok: string | null; last_error: string | null;
+  next_run: string | null; runs_total: number | null;
+  triggerable: boolean; timeout: string; tags: string[];
+  depends: string[]; depends_any: string[]; dep_mode: "day" | "fresh" | "any";
+  deps: DepCheck;
+  extra: Record<string, unknown>;
+}
+export interface JobsReport {
+  jobs: JobItem[]; groups: string[]; counts: Record<string, number>;
+  running_ids: string[]; log_path: string;
+  edges: { from: string; to: string; kind: "all" | "any" }[];
+  topological_order: string[];
+  generated_at: string; note: string;
+}
+export interface JobGridCell { status: "OK" | "FAIL" | "RUNNING" | "SKIP" | "NONE"; runs: number }
+export interface JobGridRow { id: string; name: string; group: string; cells: JobGridCell[] }
+export interface JobGridReport {
+  days: { date: string; label: string }[];
+  rows: JobGridRow[];
+  generated_at: string; note: string;
+}
+export interface JobRunRec {
+  run_id: string; job: string; name: string; trigger: string;
+  status: "RUNNING" | "OK" | "SKIPPED" | "FAILED";
+  started_at: string; finished_at: string | null; duration_sec: number | null;
+  result: unknown; error: string | null;
+}
+
+export interface SchemaTable {
+  name: string; label: string; note: string; rows: number; latest: string | null;
+  columns: { name: string; type: string; pk: boolean }[];
+  indexes: string[];
+}
+export interface SchemaDb {
+  path: string; size_mb: number; tables: SchemaTable[];
+}
+export interface SchemaReport {
+  sqlite: SchemaDb; duckdb: SchemaDb; note: string;
+}
+export interface SchemaPreview {
+  db: string; table: string; limit: number; rows: Record<string, unknown>[];
+}
+
 export interface LineageReport {
   sources: {
     name: string; type: string; description: string; enabled: boolean;
@@ -1710,6 +1791,20 @@ export interface LineageReport {
   last_run: { run_id: number; status: string; started_at: string | null } | null;
   raw_dir: string;
   config_path: string;
+  detail?: {
+    nodes: {
+      id: string; kind: "source" | "file" | "step" | "table";
+      name: string; layer: string; desc: string;
+      label?: string; note?: string; orphan?: boolean; synced?: boolean;
+      in: string[]; out: string[];
+      last_run?: { status: string; rows: number; duration_sec: number; message: string } | null;
+      files?: { name: string; size_kb: number; mtime: string | null }[];
+      file_count?: number;
+      stat?: { files?: number; size_mb?: number; size_kb?: number; latest?: string | null; mtime?: string | null };
+      rows?: number | null;
+    }[];
+    note: string;
+  };
 }
 
 /** 数据资产清单中的一个数据集 */

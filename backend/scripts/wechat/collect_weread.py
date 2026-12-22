@@ -29,6 +29,7 @@ Cookie 从 `data/wechat/weread_cookie.json` 读（浏览器登录后抓的 cooki
 from __future__ import annotations
 
 import argparse
+import http.cookiejar
 import json
 import os
 import re
@@ -82,22 +83,76 @@ def load_feeds() -> list[dict]:
     return feeds
 
 
-def http_json(url: str, cookie: str, timeout: float = 20) -> dict:
-    req = urllib.request.Request(url, headers={
-        "Cookie": cookie, "User-Agent": UA, "Referer": "https://weread.qq.com/",
-        "Accept": "application/json, text/plain, */*",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
+# 🔴 2026-12-11 根因修正：之前「凭证 -2012 只能重新扫码」的结论是**错的**。
+#
+# `/api/user/config` 的响应会 `Set-Cookie: wr_skey=<新值>`（Max-Age 30 天），
+# 服务端只认最新那个 skey，旧 skey 立即作废。浏览器会自动应用它，而本脚本原先
+# 用 `Cookie:` 请求头手工拼 cookie —— **响应里的 Set-Cookie 被直接丢掉**，
+# 于是永远拿已轮换作废的旧 skey 请求正文 → 恒定 -2012。
+#
+# 实测（同一份 cookie 文件、同一分钟内）：
+#   裸 header  直取正文        → -2012
+#   裸 header  先 config 再取  → 仍 -2012（Set-Cookie 被丢）
+#   cookie jar 先 config 再取  → 正文 OK
+#   真实浏览器                  → 正文 OK
+# 这解释了 12-07 15:13 扫码后能用、当天 20:40 就"失效"——会话没死，是 skey 轮换了没跟上。
+#
+# 修法：全程走 cookie jar，并且**每轮开头 + 每次正文前**打一次 config 拿新 skey。
+SESSION_WARMUP = "https://weread.qq.com/api/user/config"
 
 
-def http_text(url: str, cookie: str, timeout: float = 30) -> str:
-    req = urllib.request.Request(url, headers={
-        "Cookie": cookie, "User-Agent": UA, "Referer": "https://weread.qq.com/",
-        "Accept": "text/html,application/xhtml+xml,*/*",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "ignore")
+class Session:
+    """带 cookie jar 的会话。jar 会自动应用响应里的 Set-Cookie（skey 轮换靠它）。"""
+
+    def __init__(self, cookie: str):
+        self.jar = http.cookiejar.CookieJar()
+        # 显式绕过代理：走 HTTP_PROXY 会拿到 502，历史上踩过多次。
+        self.op = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar), urllib.request.ProxyHandler({}))
+        for part in (cookie or "").split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k:
+                self.jar.set_cookie(http.cookiejar.Cookie(
+                    0, k, v, None, False, ".weread.qq.com", True, True, "/",
+                    True, False, None, False, None, None, {}))
+
+    def warm(self) -> bool:
+        """打一次 /api/user/config，让 jar 吃下服务端轮换的新 skey。"""
+        try:
+            with self.op.open(urllib.request.Request(SESSION_WARMUP, headers={
+                    "User-Agent": UA, "Referer": "https://weread.qq.com/",
+                    "Accept": "application/json, text/plain, */*"}), timeout=15) as r:
+                r.read()
+            return True
+        except Exception as e:  # noqa: BLE001 — 预热失败不致命，后续请求自会报错
+            print(f"⚠️ 会话预热失败：{type(e).__name__}: {str(e)[:70]}")
+            return False
+
+    def skey(self) -> str:
+        return next((c.value for c in self.jar if c.name == "wr_skey"), "")
+
+    def _open(self, url: str, accept: str, timeout: float) -> str:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": UA, "Referer": "https://weread.qq.com/", "Accept": accept})
+        with self.op.open(req, timeout=timeout) as r:
+            return r.read().decode("utf-8", "ignore")
+
+    def json(self, url: str, timeout: float = 20) -> dict:
+        return json.loads(self._open(url, "application/json, text/plain, */*", timeout))
+
+    def text(self, url: str, timeout: float = 30) -> str:
+        return self._open(url, "text/html,application/xhtml+xml,*/*", timeout)
+
+
+def http_json(url: str, sess: "Session", timeout: float = 20) -> dict:
+    return sess.json(url, timeout)
+
+
+def http_text(url: str, sess: "Session", timeout: float = 30) -> str:
+    return sess.text(url, timeout)
 
 
 # ─────────────────────────── 解析 ───────────────────────────
@@ -226,6 +281,11 @@ def main() -> int:
 
     t0 = time.time()
     cookie = load_cookie()
+    sess = Session(cookie)
+    # 必须先预热：拿服务端轮换后的新 skey，否则正文接口恒 -2012（见 Session 上方注释）。
+    seed_skey = sess.skey()
+    if sess.warm():
+        print(f"会话预热完成（skey {'已轮换' if sess.skey() != seed_skey else '未变'}）")
     feeds = load_feeds()
     if args.mp:
         feeds = [f for f in feeds if f["mp_id"] == args.mp]
@@ -253,7 +313,7 @@ def main() -> int:
     for i, f in enumerate(feeds, 1):
         mp_id, mp_name = f["mp_id"], f.get("mp_name", "")
         try:
-            cover = http_json(f"https://weread.qq.com/api/mp/cover?bookId={mp_id}", cookie)
+            cover = http_json(f"https://weread.qq.com/api/mp/cover?bookId={mp_id}", sess)
         except Exception as e:  # noqa: BLE001
             # 2026-11-02 教训：interval=3s 时跑到第 22 个号就被限流，之后 89 个 cover
             # 请求全部秒失败，而原代码跳过 sleep 直接 continue —— 259s 就把 111 个号
@@ -307,14 +367,19 @@ def main() -> int:
         # 而是 `.cooldown_tips`（"操作频繁"）。策略：退避 60 秒重试一次，仍失败则跳过——
         # 不入库空正文，下一轮 cover 还会返回同一篇，自然会重试。
         html = ""
+        rewarmed = False
         for attempt in (1, 2):
             try:
-                html = http_text(f"https://weread.qq.com/web/mp/content?reviewId={rid}", cookie)
+                html = http_text(f"https://weread.qq.com/web/mp/content?reviewId={rid}", sess)
             except Exception as e:  # noqa: BLE001
                 print(f"[{i}/{len(feeds)}] 正文请求失败 {mp_name}: {type(e).__name__}（第 {attempt} 次）")
             # 未登录/登录超时时，正文接口返回 JSON 而非 HTML：
-            # {"errCode":-2012,"errMsg":"登录超时"}。必须立刻识别并结束整轮，
-            # 否则每个号都白等 60 秒退避（2026-11-04：65 个号空转 73 分钟）。
+            # {"errCode":-2012,"errMsg":"登录超时"}。
+            #
+            # 🔴 2026-12-11：一轮要跑 111 个号约 10 分钟，skey 可能在**中途**又被轮换。
+            # 所以第一次遇到 -2012 不能直接判死 —— 先重新预热拿新 skey 再试一次；
+            # 预热后仍然 -2012 才是真的凭证失效。
+            # （旧代码一遇到就 break 结束整轮，等于把「skey 轮换」误判成「凭证过期」。）
             if html and html.lstrip().startswith("{"):
                 try:
                     ej = json.loads(html)
@@ -322,12 +387,18 @@ def main() -> int:
                     ej = {}
                 ec = ej.get("errCode", ej.get("errcode"))
                 if ec in AUTH_ERR:
+                    if not rewarmed:
+                        rewarmed = True
+                        print(f"[{i}/{len(feeds)}] {ec} 登录超时，重新预热会话后重试 {mp_name}")
+                        sess.warm()
+                        html = ""
+                        continue
                     auth_error = f"{ec} {ej.get('errMsg') or ej.get('errmsg', '')}"
-                    print(f"❌ 凭证失效：{auth_error}（正文接口，第 {i} 个号）")
+                    print(f"❌ 凭证失效（重新预热后仍失败）：{auth_error}（正文接口，第 {i} 个号）")
                     break
             if html and "js_content" in html:
                 break
-            if attempt == 1:
+            if attempt == 1 and not rewarmed:
                 print(f"[{i}/{len(feeds)}] 命中冷却页 {mp_name}，退避 60s 后重试")
                 time.sleep(60)
                 html = ""
@@ -385,7 +456,8 @@ def main() -> int:
     tail = f"｜{throttle or net_error}" if (throttle or net_error) else ""
     print(f"完成：新增 {new} / 已最新 {skip} / 失败 {fail}，耗时 {secs}s{tail}")
     if auth_error:
-        print("凭证失效 —— 需要重新扫码登录微信读书并更新 Cookie", file=sys.stderr)
+        print("凭证失效（已重新预热会话仍失败）—— 再跑一轮通常会自动恢复；"
+              "连续多轮都这样才需要重新扫码", file=sys.stderr)
         return 2
     if net_error:
         print(net_error, file=sys.stderr)

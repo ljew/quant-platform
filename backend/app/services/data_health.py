@@ -175,12 +175,13 @@ def health_report(db=None) -> dict:
             res_run = None
         if res_run:
             ok = res_run.status in ("SUCCESS", "RUNNING")
-            # 今日已跑过（无论成败与否都说明调度活着）；检查调度是否停摆超 3 天
-            sched_alive = bool(res_run.started_at) and (
-                # ResearchRun.started_at 为 UTC（模型默认 utcnow），必须用 utcnow 相减
-                datetime.utcnow() - res_run.started_at).days < 3
-            mins = (int((datetime.utcnow() - res_run.started_at).total_seconds() // 60)
-                    if res_run.started_at else -1)
+            # 今日已跑过（无论成败与否都说明调度活着）；检查调度是否停摆超 3 天。
+            # 🔴 ResearchRun.started_at 用的是 datetime.now（本地时区，见 models.py 注释
+            # 「曾误用 utcnow 导致耗时虚增」）。这里原先用 utcnow 相减，得出的是负数天数，
+            # `.days < 3` 恒为真 —— 调度停摆 3 天的检查等于不存在（纯漏报）。
+            age = datetime.now() - res_run.started_at if res_run.started_at else None
+            sched_alive = bool(age) and age.days < 3
+            mins = (int(age.total_seconds() // 60) if age else -1)
             collect_checks.append(_mk(
                 "研究流水线最近运行",
                 ok and sched_alive,

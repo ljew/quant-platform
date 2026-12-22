@@ -57,6 +57,21 @@ class StockItem(BaseModel):
     list_date: date | None = None
 
 
+class ValuationPoint(BaseModel):
+    """估值时点（stock_valuation_daily 一行）。
+
+    ⚠️ 单位：total_mv / circ_mv 是**亿元**（不是元、也不是万元）。
+    pe_ttm / pb / turnover_rate 可能为 None（停牌或数据源缺失），
+    None 就是「没有」，不要当成 0。
+    """
+    date: str
+    pe_ttm: float | None = None
+    pb: float | None = None
+    total_mv: float | None = None
+    circ_mv: float | None = None
+    turnover_rate: float | None = None
+
+
 # ===== 数据接入 =====
 class IngestRequest(BaseModel):
     # 为空则全市场；否则指定代码列表

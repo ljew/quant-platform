@@ -60,6 +60,84 @@ def test_cookie():
     return wechat_auth.probe()
 
 
+# ─────────────────────────── 扫码登录（2026-12-07 加） ───────────────────────────
+# 背景：-2012 只能靠重新扫码恢复，而老流程要 F12 抓 Cookie 再粘贴，wr_vid/wr_skey
+# 是 HttpOnly、照着旧提示复制还容易漏。现在做成「页面点一下 → 出二维码 → 手机扫」。
+#
+# 容器里没有浏览器，浏览器在宿主机（scripts/wechat/weread_qr_login.js），所以这里
+# 只做文件桥：写请求 → 宿主机 launchd 每 10s 拾起 → 二维码/结果落 state 目录 →
+# 前端轮询下面两个接口。全程后端不碰浏览器，也不执行宿主命令。
+
+
+def _login_state_dir() -> Path:
+    import os
+
+    return Path(os.getenv("QUANT_WECHAT_DATA_DIR", "/data/wechat")) / "state"
+
+
+@router.post("/login/start")
+def login_start():
+    """请求一次扫码登录。宿主机守护进程 10 秒内会起浏览器并出二维码。"""
+    import json
+    import time
+
+    d = _login_state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    state_file = d / "login_state.json"
+    # 上一轮还在 waiting 就别重开，两个浏览器抢着写 cookie 没好处
+    if state_file.exists() and time.time() - state_file.stat().st_mtime < 240:
+        try:
+            cur = json.loads(state_file.read_text(encoding="utf-8"))
+            if cur.get("status") in ("starting", "waiting", "verifying"):
+                return {"ok": True, "already": True, "status": cur.get("status")}
+        except Exception:  # noqa: BLE001
+            pass
+    (d / "login_request.json").write_text(json.dumps({"at": time.time()}), encoding="utf-8")
+    # 清掉上一轮的二维码和结果，避免前端拿到旧图以为已经开始了
+    for f in (d / "login_qr.png", state_file):
+        try:
+            f.unlink()
+        except FileNotFoundError:
+            pass
+    return {"ok": True, "already": False, "status": "starting",
+            "hint": "宿主机守护进程每 10 秒扫一次请求，请稍等几秒后刷新二维码"}
+
+
+@router.get("/login/status")
+def login_status():
+    """扫码进度 + 二维码是否就绪。前端每 3 秒轮询。"""
+    import json
+
+    d = _login_state_dir()
+    state_file = d / "login_state.json"
+    qr = d / "login_qr.png"
+    out: dict = {"status": "none", "qr_ready": qr.exists(), "reason": ""}
+    if state_file.exists():
+        try:
+            rec = json.loads(state_file.read_text(encoding="utf-8"))
+            out.update({"status": rec.get("status", "none"),
+                        "reason": rec.get("reason", ""),
+                        "title": rec.get("title", ""),
+                        "updated_at": rec.get("updated_at", "")})
+        except Exception as e:  # noqa: BLE001
+            out["reason"] = f"状态文件读不了：{type(e).__name__}"
+    if qr.exists():
+        out["qr_mtime"] = int(qr.stat().st_mtime)
+    return out
+
+
+@router.get("/login/qr")
+def login_qr():
+    """返回二维码 PNG。"""
+    from fastapi.responses import FileResponse
+
+    qr = _login_state_dir() / "login_qr.png"
+    if not qr.exists():
+        raise HTTPException(404, "二维码还没生成")
+    return FileResponse(str(qr), media_type="image/png",
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.get("/stats")
 def stats():
     """总览：总篇数 / 覆盖号数 / 时间跨度 / 今日与近 7 天新发 / 数据新鲜度。"""

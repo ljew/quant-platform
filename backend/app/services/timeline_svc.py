@@ -152,6 +152,8 @@ DOMAINS: list[dict] = [
     {"g": "ETF", "key": "etf_share", "name": "ETF 份额", "table": "etf_share_daily",
      "col": "trade_date", "kind": _MARKET, "source": "tushare fund_share（T+1）",
      "ready": "次日 08:00", "plan": "08:30", "owner": "etf_flow_scheduler",
+     # T+1 数据：源端次日才给，期望基准回退一个交易日，否则天天 lag=1 误报
+     "tplus": 1,
      "via": ("sched", "etf_flow_scheduler")},
     {"g": "ETF", "key": "etf_quote", "name": "ETF 分钟采样", "table": "etf_quote_intraday",
      "col": "sample_time", "kind": _LIVE, "source": "东财实时",
@@ -646,7 +648,14 @@ def compute_timeline(db, days: int = 1, use_cache: bool = True) -> dict:
                 latest_d = None
             if latest_d:
                 if row["kind"] == _MARKET:
-                    lag = _lag_trading_days(latest_d, exp_market)
+                    exp = exp_market
+                    # T+1 数据（如 ETF 份额，源端次日 08:00 才给）的「应有数据日」
+                    # 比普通 T 日行情早一个交易日：12-02 早上本就只有 11-30 的份额，
+                    # 拿当日交易日 12-01 做基准会天然 lag=1、天天误报 WARN。
+                    # 这也是与数据健康页口径统一的关键 —— 那页对它按自然日宽限判 OK。
+                    if dom.get("tplus"):
+                        exp = _prev_trading_day(exp - timedelta(days=1))
+                    lag = _lag_trading_days(latest_d, exp)
                     row["lag_days"] = lag
                     row["status"] = "OK" if lag == 0 else ("WARN" if lag <= 1 else "FAIL")
                 elif row["kind"] == _DAILY:

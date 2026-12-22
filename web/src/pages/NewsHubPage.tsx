@@ -14,6 +14,7 @@ import { MergedTabs } from "../components/MergedTabs";
 import NewsStreamPage from "./NewsStreamPage";
 import ReportsPage from "./ReportsPage";
 import WechatPage from "./WechatPage";
+import HorizonPage from "./HorizonPage";
 
 export default function NewsHubPage() {
   return (
@@ -22,6 +23,8 @@ export default function NewsHubPage() {
         { key: "stream", label: "资讯流", node: <NewsStreamPage /> },
         { key: "wechat", label: "公众号", node: <WechatPage /> },
         { key: "reports", label: "时段报告", node: <ReportsPage /> },
+        // Horizon AI 新闻雷达（独立服务）：只读展示跑批产物，不触发抓取/生成
+        { key: "horizon", label: "Horizon", node: <HorizonPage /> },
       ]}
     />
   );

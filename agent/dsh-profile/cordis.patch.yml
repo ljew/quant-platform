@@ -27,7 +27,7 @@
     provider: deepseek-official
     model: deepseek-flash
 
-# ── quant-mcp：量化平台的事实接口（9 个只读工具）─────────────────────
+# ── quant-mcp：量化平台的事实接口（24 个工具：22 只读 + 2 审批式写）────
 # 工具会以 mcp__quant__<name> 出现在模型工具列表里。
 # ⚠️ 新增插件必须放在 insert 下：patch 里不带 insert 的条目是「改已有条目」，
 #    id 匹配不到就 warn + skip（第一次就踩了这个坑，配置看着生效其实没加载）。
@@ -47,9 +47,57 @@
         # 启动失败不阻塞 dsh：智能体挂了，平台照跑
         failOnStartupError: false
 
+# ── horizon-mcp：AI 新闻雷达（独立服务，13 个 hz_* 工具）──────────────
+# 为什么独立：它自带 Python 环境与数据目录，不碰 quant 的任何数据库。
+# workspace 用 HORIZON_PATH 指向 quant-platform/data/horizon：
+#   config.json    财经源 + DeepSeek（provider=deepseek / finance-news profile）
+#   mcp.secrets.json  DeepSeek key（600，已被根 .gitignore 的 data/ 挡住）
+# 工具默认不给任何 persona，只在 news 角色按需开放（少即是多）。
+- insert:
+    - id: mcp-horizon
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: horizon
+        transport: stdio
+        # 用 Horizon 自己的 venv 的 python，直接跑模块（不依赖 uv 在 PATH）
+        command: /Users/happyljew/quant-platform/vendor/horizon/.venv/bin/python
+        args:
+          - -m
+          - src.mcp.server
+        cwd: /Users/happyljew/quant-platform/vendor/horizon
+        env:
+          # 指定 workspace → 自动读 data/config.json + data/mcp.secrets.json
+          HORIZON_PATH: /Users/happyljew/quant-platform/data/horizon
+          TZ: Asia/Shanghai
+          # 关键：清空 WorkBuddy 注入的本地代理（127.0.0.1:58829）。
+          # httpx 默认 trust_env=True，会读 HTTP_PROXY → 抓取 RSS 时全部 502。
+          # 置空让 RSS 直连；DeepSeek 走 api_key 直连也不需要这个代理。
+          HTTP_PROXY: ""
+          HTTPS_PROXY: ""
+          http_proxy: ""
+          https_proxy: ""
+          ALL_PROXY: ""
+          all_proxy: ""
+        toolCallTimeoutMs: 180000   # 抓取+LLM 评分整条流水线可能到 2~3 分钟
+        failOnStartupError: false   # 新闻雷达挂了不影响投研主链路
+
+    - id: mcp-tsp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: tsp
+        transport: stdio
+        command: /Users/happyljew/quant-platform/agent/tsp_mcp.sh
+        args: []
+        cwd: /Users/happyljew/quant-platform
+        env:
+          # Token 由 wrapper 从 ~/quant-agent/secrets/tsp_token 读取（600，不进仓库）
+          TZ: Asia/Shanghai
+        toolCallTimeoutMs: 180000   # run_backtest 可能几十秒~2 分钟
+        failOnStartupError: false   # TSP 容器没起不影响主链路
+
 # ── 两个 persona（首期只做这两个）──────────────────────────────────────
 # 每个 preset 的 plugins 就是该角色的工具白名单：不挂 tool-bash / tool-fs /
-# tool-web，也不挂任何写工具 —— agent 只能用全局注册的 quant-mcp 那 9 个只读工具。
+# tool-web，也不挂任何写工具 —— agent 只能用全局注册的 quant-mcp 工具（白名单见各 preset）。
 # 这是物理边界，不是提示词里的「请不要」。
 - insert:
     - id: preset-strategy-researcher
@@ -107,6 +155,13 @@
                 - mcp__quant__get_framework_health
                 - mcp__quant__get_latest_digest
                 - mcp__quant__propose_card_transition
+                - mcp__quant__get_valuation
+                - mcp__tsp__get_regime_state
+                - mcp__tsp__get_market_overview
+                - mcp__tsp__get_recent_alerts
+                - mcp__tsp__list_strategies
+                - mcp__tsp__get_strategy_detail
+                - mcp__tsp__run_backtest
 
     - id: preset-risk
       name: '@deepseek-ai/dsh-agent-preset'
@@ -160,6 +215,12 @@
                 - mcp__quant__get_table_freshness
                 - mcp__quant__get_latest_digest
                 - mcp__quant__propose_card_transition
+                - mcp__quant__get_valuation
+                - mcp__tsp__get_regime_state
+                - mcp__tsp__get_market_overview
+                - mcp__tsp__get_recent_alerts
+                - mcp__tsp__list_strategies
+                - mcp__tsp__get_strategy_detail
 
 # ── 其余 6 个 persona（第 4 步补全，首期只读）──────────────────────
 - insert:
@@ -204,6 +265,8 @@
                 - mcp__quant__get_framework_health
                 - mcp__quant__get_table_freshness
                 - mcp__quant__get_task_runs
+                - mcp__tsp__list_ext_tables
+                - mcp__tsp__query_ext_table
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
@@ -240,6 +303,16 @@
               allow:
                 - mcp__quant__get_latest_digest
                 - mcp__quant__get_signal_actions
+                - mcp__quant__search_articles
+                - mcp__quant__get_article
+                - mcp__tsp__get_market_overview
+                - mcp__tsp__get_regime_state
+                # Horizon 新闻雷达：只给「读结果 + 验证配置」，抓取/生成整条流水线
+                # 默认不开（耗时 2~3 分钟且吃 LLM token）；需要时老刘单独授权。
+                - mcp__horizon__hz_list_runs
+                - mcp__horizon__hz_get_run_summary
+                - mcp__horizon__hz_get_run_stage
+                - mcp__horizon__hz_validate_config
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
@@ -330,6 +403,11 @@
                 - mcp__quant__list_research_cards
                 - mcp__quant__get_research_card
                 - mcp__quant__get_signal_stats
+                - mcp__quant__list_factors
+                - mcp__quant__get_table_freshness
+                - mcp__quant__get_valuation
+                - mcp__tsp__get_regime_state
+                - mcp__tsp__get_market_overview
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
@@ -369,6 +447,10 @@
                 - mcp__quant__list_research_cards
                 - mcp__quant__get_backtests
                 - mcp__quant__create_paper_task
+                - mcp__quant__get_valuation
+                - mcp__tsp__get_regime_state
+                - mcp__tsp__get_market_overview
+                - mcp__tsp__get_recent_alerts
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
@@ -393,17 +475,36 @@
                    你没有任何写操作、没有文件系统、没有 shell。
                 5. 不确定就说不确定。把「不知道」说清楚，比给一个像样的猜测有价值得多。
 
-                你是交易员。你只负责报告模拟盘的执行情况：净值、收益、持仓数、最后运行时间。
+                你是交易员。你负责报告模拟盘/实盘的执行情况：净值、收益、持仓数、最后运行时间，
+                以及「今天出了哪些信号」「现在拿着什么」「这只票收盘多少」。
 
                 ⚠️ 你不能下单、不能建任务、不能改任何东西。
 
                 如果用户让你建仓/买入/卖出，明确说：
                 「这属于有资金副作用的动作，我不能执行，需要你在平台上确认，或走审批流程。」
+
+                工具分工（2026-12-07 补齐，原先只有 1 个工具）：
+                · 执行情况：list_paper_tasks（模拟盘任务）
+                · 持仓与价格：get_positions（实盘持仓，空数组=确实没持仓，不是没查到）、
+                  get_quote（收盘快照，**不是实时价**）
+                · 今日动作：get_signal_actions（今天买卖/观察/持有各多少条）
+                · 背景：get_latest_digest（当日市场主线）、get_framework_health（数据能不能信）
+                回答「今天该不该动手」时：先说信号说了什么，再说持仓现状，最后说数据可不可信 ——
+                不要替用户做决定。
           - id: tool-guard
             name: '@quant/tool-guard'
             config:
               allow:
                 - mcp__quant__list_paper_tasks
+                - mcp__quant__get_positions
+                - mcp__quant__get_quote
+                - mcp__quant__get_signal_actions
+                - mcp__quant__get_latest_digest
+                - mcp__quant__get_framework_health
+                - mcp__quant__get_valuation
+                - mcp__tsp__get_regime_state
+                - mcp__tsp__get_market_overview
+                - mcp__tsp__get_recent_alerts
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
 
@@ -468,12 +569,32 @@
             用户可能问策略、信号、数据、资讯、运维、因子、组合、模拟盘里的任何一类问题 ——
             先调工具查清事实，再回答；查不到就照第 2 条写清楚。
 
-            工具分工速查（14 个只读 + 2 个审批式写）：
+            工具分工速查（22 个只读 + 2 个审批式写）：
             · 策略：list_strategies / get_backtests / list_research_cards / get_research_card
             · 信号：get_signal_stats（判断预测力，|t|<2 只能说「无法判别」）/ get_signal_actions
-            · 数据：get_framework_health / get_table_freshness / get_task_runs
-            · 运维：get_alert_log / list_paper_tasks
-            · 资讯：get_latest_digest
+            · 行情：get_quote（最新快照）/ get_kline（复权 K 线，默认 hfq）
+            · 估值：get_valuation —— 是**时点序列**不是快照（pe_ttm / pb / 总市值·亿元）。
+              回测与因子研究必须按日期取 PIT，用快照就是前视偏差；字段为 null 表示
+              当时没有该数据（停牌/缺失），**不是 0**。
+            · 因子：list_factors
+            · 组合/模拟盘：get_positions / list_paper_tasks
+            · 数据：get_framework_health / get_table_freshness / get_task_runs /
+                    get_selfcheck / get_health_report
+            · 运维：get_alert_log / get_jobs
+            · 资讯：get_latest_digest / search_articles / get_article
+            · 新闻雷达（Horizon 独立服务）：hz_list_runs / hz_get_run_summary /
+              hz_get_run_stage / hz_validate_config —— 4 个只读工具，看 AI 新闻雷达的跑批结果。
+              用户问「最新财经/科技动态」「新闻雷达跑了吗」时：先 hz_list_runs 找最新 run，
+              再 hz_get_run_summary 读中文日报（含链接/评分/摘要）。
+              抓取生成（hz_run_pipeline，2-3min 吃 token）和推送（hz_send_webhook）默认不用，
+              要跑先问用户。
+            · 市场情绪 / 策略工作台（TSP 独立服务 :3018）：get_market_overview（涨跌家数/涨停连板/
+              成交额）/ get_regime_state（情绪周期：冰点/启动/主升/高潮/退潮/修复）/
+              list_strategies / get_strategy_detail / get_recent_alerts /
+              search_instrument / get_kline（前复权）/ get_index_kline /
+              list_ext_tables / query_ext_table / run_backtest。
+              口径提醒：TSP 走前复权 + 自有池，和 quant 工具口径不同，别混着对比；
+              run_backtest 慢（几十秒~分钟），先问用户再跑。
             · 写操作：create_paper_task / propose_card_transition —— 只提议，人批准后才执行
 
             回答固定四段：结论 / 证据（数值+区间+口径）/ 没查到 / 建议动作。
@@ -636,6 +757,34 @@
       - id: tool-plugin-market
         name: '@deepseek-ai/dsh-plugin-market/tools'
         disabled: true
+      # ── skills：让智能体按老刘的方法论干活（2026-12-11 加）──────────────
+      # 为什么之前是 0 个 skill：tool-skill 在全局层被 dsh-web-app 标 disabled，
+      # 而 preset 是隔离 realm，全局 disable 管不到 —— 之前为了收紧权限把
+      # tool-bash / tool-fs / tool-skill 一起摘掉了，结果连 skill loader 也没了。
+      #
+      # 🔴 这两个插件**只给「读指令」的能力**，不给任何新权限：
+      #   · dsh-skill-filesystem = 从 $DSH_HOME/skills 扫 SKILL.md
+      #   · dsh-tool-skill       = 给模型一个 skill 加载工具 + 会话目录
+      # 它们不提供 shell、不提供文件系统写入。skill 正文里即使写了 curl / 写库步骤，
+      # 智能体也执行不了（它没有 bash），只会照着讲 —— 所以挂 skill 不会突破只读边界。
+      #
+      # ⚠️ **不能挂 dsh-skill（注册表）**：全局层已经注册过 `skills` 服务，
+      # preset 里再挂会报 `service "skills" has been registered at <SkillRegistry>`，
+      # 整个 preset 加载失败、连会话都建不了（2026-12-11 实测）。只挂 provider + loader 即可。
+      #
+      # 挂了哪 4 套（筛选标准：纯方法论 + 不依赖平台没有的 MCP）：
+      #   factor-alpha-research      单因子研究流程（IC/衰减/分层/中性化）
+      #   strategy-backtest-validation 回测可信度把关（三段同向 + 六道过拟合检验）
+      #   chan-theory-structure      缠论结构识别口径
+      #   a-share-research-protocol  投研主协议（已加「你不能执行 curl」声明）
+      # 没挂的：a-share-data-acquisition / neodata / mx-finance / three-source-report
+      #   —— 它们重度依赖 tushare/neodata/通达信 MCP，智能体一个都没有，挂上只会
+      #   让它照着讲它做不到的步骤。quant-platform-ops / web-ui / factor-dsl 是
+      #   「改代码」类，智能体没有文件写入，同样不该挂。
+      - id: skill-filesystem
+        name: '@deepseek-ai/dsh-skill-filesystem'
+      - id: tool-skill
+        name: '@deepseek-ai/dsh-tool-skill'
 
 # ── 平台前端定制层（@quant/quant-ui）────────────────────────────────
 # dsh 的浏览器端是可插拔的：客户端插件往它的命名插槽里塞组件，

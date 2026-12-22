@@ -1,69 +1,42 @@
 #!/bin/sh
-# 量化平台 · SQLite 热备份（online backup API，不锁库、不中断服务）
+# 量化平台 · SQLite 热备份（online / VACUUM INTO，不锁库、不中断服务）
 #
 # 为什么必须有：
 #   2026-11-06 检查时 data/backup 里只有 10-26 的一份 5GB 备份，此后 10 天没有新备份。
-#   主库 quant_dev.db 已 5.0GB，一旦文件损坏（历史上 knowledge.db 真损坏过一次），
+#   主库 quant_dev.db 已数 GB，一旦文件损坏（历史上 knowledge.db 真损坏过一次），
 #   没有近期快照就只能重建全部数据。
 #
 # 用法：
 #   sh backend/scripts/backup_db.sh          # 手动
 #   launchd com.quant.backup 每日 03:00      # 自动（plist 见 scripts/com.quant.backup.plist）
 #
-# 保留策略：最近 KEEP 份（默认 5），更早的自动删除。
+# 2026-11-20 修复：
+#   1) launchd 默认 PATH 只有 /usr/bin:/bin:/usr/sbin:/sbin，找不到 docker，
+#      03:00 job 自 11-09 起多次以 exit 127 失败（data/backup 为空）。
+#   2) 旧脚本在容器内备份硬编码 /data/quant_dev.db；11-16 主库迁到
+#      named volume /dbdata 后，那是 bind mount 上约 2.6MB 的错路径。
+#   正确做法：docker exec 跑 backup_db.py（尊重 QUANT_DB_PATH=/dbdata/quant_dev.db，
+#   VACUUM INTO /data/backups，保留最近 KEEP 份）。
+#
+# 保留策略：最近 KEEP 份（默认 5），更早的由 backup_db.py 自动删除。
 set -eu
 
 ROOT="/Users/happyljew/quant-platform"
-DEST="$ROOT/data/backup"
 KEEP="${QUANT_BACKUP_KEEP:-5}"
-TS="$(date +%Y%m%d_%H%M%S)"
-OUT="quant_dev_${TS}.db"
 
-mkdir -p "$DEST"
+# launchd 的 PATH 不含 Docker Desktop，这里写死常见位置，避免再出现 command not found
+export PATH="/Users/happyljew/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-echo "[backup] $(date '+%F %T') 开始 → $DEST/$OUT"
-docker exec -i quant-backend python3 - "$OUT" <<'PY'
-import sqlite3
-import sys
+echo "[backup] $(date '+%F %T') start backup_db.py via docker exec, keep=${KEEP}"
 
-out = sys.argv[1]
-src = sqlite3.connect("/data/quant_dev.db", timeout=120)
-dst = sqlite3.connect(f"/data/backup/{out}")
-# online backup API：一致性快照，不阻塞正在跑的写入
-src.backup(dst)
-dst.close()
-src.close()
-print("[backup] snapshot written:", out)
-PY
-
-echo "[backup] 校验完整性…"
-docker exec -i quant-backend python3 - "$OUT" <<'PY'
-import sqlite3
-import sys
-
-out = sys.argv[1]
-con = sqlite3.connect(f"file:/data/backup/{out}?mode=ro", uri=True)
-q = con.execute("PRAGMA quick_check").fetchone()[0]
-n = con.execute("SELECT count(*) FROM kline_daily").fetchone()[0]
-con.close()
-print(f"[backup] quick_check={q} kline_rows={n:,}")
-if q != "ok":
-    raise SystemExit("[backup] 备份文件校验失败，保留现场但不删除旧备份")
-PY
-
-# 只保留最近 KEEP 份（按修改时间倒序）
-COUNT=$(ls -1t "$DEST"/quant_dev_*.db 2>/dev/null | wc -l | tr -d ' ')
-if [ "$COUNT" -gt "$KEEP" ]; then
-  ls -1t "$DEST"/quant_dev_*.db | tail -n +$((KEEP + 1)) | while read -r f; do
-    echo "[backup] 删除旧备份 $f"
-    rm -f "$f"
-  done
+if ! command -v docker >/dev/null 2>&1; then
+  echo "[backup] docker 不在 PATH=$PATH" >&2
+  exit 127
 fi
 
-SIZE=$(stat -f%z "$DEST/$OUT" 2>/dev/null || echo 0)
-if [ "$SIZE" -lt 1000000000 ]; then
-  echo "[backup] ❌ 备份文件只有 $SIZE 字节（应 >1GB），判定失败"
+if ! docker inspect -f '{{.State.Running}}' quant-backend 2>/dev/null | grep -q true; then
+  echo "[backup] quant-backend 未在运行" >&2
   exit 1
 fi
 
-echo "[backup] 完成，当前保留 $(ls -1t "$DEST"/quant_dev_*.db | wc -l | tr -d ' ') 份"
+docker exec quant-backend python /app/scripts/backup_db.py --keep "$KEEP"

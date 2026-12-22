@@ -323,8 +323,11 @@ async def portal_status() -> dict:
     alive, detail = False, ""
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=2.5) as cli:
-            r = await cli.get(f"{DSH_UPSTREAM}/")
-        alive = r.status_code in (200, 303, 401)
+            # dsh 0.3.0 起对 Host 做 browser-trust 校验：用 host.docker.internal 直探会被 403。
+            # 必须和 _proxy 一样把 Host 改写成 --public-url 的 authority（localhost:8000）。
+            r = await cli.get(f"{DSH_UPSTREAM}/", headers={"Host": "localhost:8000"})
+        # 403 也说明 dsh 活着（只是 Host 不被信任）；401/303/200 都是正常鉴权链路。
+        alive = r.status_code in (200, 303, 401, 403)
         detail = f"HTTP {r.status_code}"
     except httpx.HTTPError as exc:
         detail = str(exc) or exc.__class__.__name__

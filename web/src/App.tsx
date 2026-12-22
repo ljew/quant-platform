@@ -12,6 +12,7 @@ const ResearchCardsPage = lazy(() => import("./pages/ResearchCardsPage"));
 const SignalPage = lazy(() => import("./pages/SignalPage"));
 const AttributionPage = lazy(() => import("./pages/AttributionPage"));
 const DataPipelinePage = lazy(() => import("./pages/DataPipelinePage"));
+const JobCenterPage = lazy(() => import("../src/components/JobCenterPage"));
 const MonitorPage = lazy(() => import("./pages/MonitorPage"));
 const AutoResearchHubPage = lazy(() => import("./pages/AutoResearchHubPage"));
 const DataHealthPage = lazy(() => import("./pages/DataHealthPage"));
@@ -66,6 +67,8 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
     { key: "pipeline", label: "数据管道" },
     // 容器 / 调度 / 告警（原来和管道各存一份运行记录，已去重）
     { key: "monitor", label: "系统服务" },
+    // 批处理执行：一次运行的步骤图 + 失败日志 + 单步重跑
+    { key: "jobs", label: "批处理执行" },
     // ⚠️ 与设计偏差：「自动研究」保留。设计说它的 8 步已搬到策略研究总览，
     // 但那只是**状态横条**；这里还有编排的运行记录、闸门审批、自动化开关、研究纪律 ——
     // 而且它是「8 步 DAG（data→…→publish）」，跟数据管道那条 ETL 是两套东西。
@@ -150,6 +153,7 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
     case "timeline": return <DataTimelinePage />;
     case "pipeline": return <DataPipelinePage />;
     case "monitor": return <MonitorPage />;
+    case "jobs": return <JobCenterPage />;
     case "auto": return <AutoResearchHubPage />;
     case "agent": return <AgentPortalPage cardId={id} />;
     case "approvals": return <ApprovalsPage />;
@@ -217,6 +221,10 @@ export default function App() {
   }, []);
 
   const activeHub = HUBS.find((h) => h.key === hub)!;
+  // TSP 是独立容器服务（:3018），菜单只负责开新窗口，不在平台内嵌。
+  // localhost 常解析到 ::1，而容器只绑 IPv4 → 强制 127.0.0.1。
+  const host = window.location.hostname || "127.0.0.1";
+  const tspUrl = `http://${host === "localhost" ? "127.0.0.1" : host}:3018/`;
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", background: colors.bg, color: colors.text }}>
@@ -271,6 +279,24 @@ export default function App() {
               </button>
             );
           })}
+          {/* TSP 工作台：独立容器服务，点开新窗口，不做内嵌/路由整合 */}
+          <a
+            href={tspUrl}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "flex", alignItems: "center", gap: 10,
+              padding: "9px 12px", borderRadius: 8, border: 0,
+              cursor: "pointer", fontSize: 13.5, textAlign: "left",
+              color: sb.text, textDecoration: "none",
+              transition: "background .15s,color .15s",
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = sb.hoverBg)}
+            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
+          >
+            <span style={{ fontSize: 15, width: 18, textAlign: "center" }}>◈</span>
+            TSP 工作台
+          </a>
         </nav>
         {/* 底部：文档链接 + 主题切换 + 版本 */}
         <div style={{ borderTop: `1px solid ${sb.divider}`, paddingTop: 12, marginTop: 12 }}>

@@ -314,10 +314,14 @@ export default function WechatPage() {
               已 {Math.round(stale)} 天没有新文章 —— 上游登录态大概率失效了
             </div>
             <div style={{ color: colors.muted }}>
-              本平台只负责「读 wewe-rss 抓到的库并整理展示」，<b>扫码登录在 wewe-rss 自己的后台</b>：
-              <br />① 点右上角 <b>「上游管理 · 扫码」</b>（就在本页，已内嵌后台，不用另开窗口）
-              <br />② 在「账号管理」里点「扫码添加」，用微信读书 App 扫码确认
-              <br />③ 登录恢复后点「重置」；每日 08:20 / 20:40 的自动抓取会把积压文章补齐
+              {/* 2026-12-02 订正：wewe-rss 中转站 502 已停摆（11-02 起），它的「上游管理 · 扫码」
+                  是旧入口，扫了也不更新本平台用的 weread_cookie.json —— 照旧提示扫完照样 -2012。
+                  真正有效的是「更新凭证」粘贴完整 Cookie（直连微信读书官方接口）。 */}
+              采集已改为<b>直连微信读书官方接口</b>（原 wewe-rss 中转站已停摆），恢复步骤：
+              <br />① 点本页 <b>「更新凭证」</b> 按钮 → 选「扫码登录」（2026-12-07 新增）
+              <br />② 等几秒出二维码，用<b>手机微信</b>扫一下，手机上确认登录
+              <br />③ 本页自动验证并保存，不用再碰 F12（粘贴 Cookie 的方式仍保留作兜底）
+              <br />④ 恢复后点「立即采集」；每日 08:20 / 20:40 自动跑（只能取每个号最新一篇，不回补历史）
             </div>
           </div>
         </Card>
@@ -329,7 +333,7 @@ export default function WechatPage() {
           {[
             { label: "全文总量", value: (stats.n ?? 0).toLocaleString(), unit: "篇", hint: `${Math.round((stats.total_chars ?? 0) / 1e4).toLocaleString()} 万字` },
             { label: "覆盖公众号", value: String(stats.mps ?? 0), unit: "个", hint: "全部已抓正文" },
-            { label: "近 7 天新发", value: String(stats.last7d ?? 0), unit: "篇", hint: (stats.last7d ?? 0) === 0 ? "停更期，需重新扫码" : "增量正常" },
+            { label: "近 7 天新发", value: String(stats.last7d ?? 0), unit: "篇", hint: (stats.last7d ?? 0) === 0 ? "近 7 天无新发（先看凭证状态）" : "增量正常" },
             { label: "数据截止", value: (stats.last_date ?? "").slice(0, 10), unit: "", hint: stale > 3 ? `已 ${Math.round(stale)} 天未更新` : "较新" },
           ].map((k) => (
             <div key={k.label} style={{

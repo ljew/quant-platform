@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import Stock, KlineDaily, IndexKlineDaily
-from app.schemas import KlinePoint, Quote, StockItem
+from app.models import Stock, KlineDaily, IndexKlineDaily, StockValuationDaily
+from app.schemas import KlinePoint, Quote, StockItem, ValuationPoint
 from app.services import data_source, ingestion, quote_snapshot
 
 router = APIRouter(prefix="/market", tags=["market"])
@@ -166,6 +166,60 @@ def get_quotes(symbols: str | None = Query(None, description="逗号分隔代码
         Quote(symbol=q["symbol"], name=q["name"], price=q["price"],
               change_pct=q["change_pct"], updated_at=q["updated_at"])
         for q in quote_snapshot.read(sym_list)
+    ]
+
+
+@router.get("/valuation/{symbol}", response_model=list[ValuationPoint])
+def get_valuation(
+    symbol: str,
+    start: str | None = Query(None, description="起始日期 YYYY-MM-DD"),
+    end: str | None = Query(None, description="结束日期 YYYY-MM-DD"),
+    limit: int = Query(120, le=2000, description="最近 N 条"),
+    db: Session = Depends(get_db),
+):
+    """个股估值时序：PE(TTM) / PB / 总市值 / 流通市值 / 换手率。
+
+    ⚠️ **这是时点序列，不是最新快照** —— `stocks` 表的 pe_ttm/pb/market_cap 才是最新值。
+    回测/因子研究必须用本接口（按 trade_date 取 PIT），用 stocks 快照就是前视偏差
+    （2026-10-08 修：hs300_enhanced 因此虚增 1.25pp）。
+
+    单位：total_mv / circ_mv 是**亿元**。字段为 null 表示当时没有该数据（停牌/缺失），
+    不是 0。返回按日期升序。
+
+    北交所（920xxx/83xxxx）在库里是 `920017.BJ` 格式，与平台其它表的 `sh/sz` 前缀不同；
+    本接口两种都试，查不到就返回空数组（不 404，让调用方自己判「没数据」还是「代码写错」）。
+    """
+    raw = (symbol or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="symbol 不能为空")
+
+    # 平台口径 sh600519 / sz000001（前缀小写）；估值表里北交所是 920017.BJ（**后缀大写**）。
+    # 🔴 不能整个 lower()：库里存的是 `.BJ`，转成 `.bj` 就查不到了（2026-12-11 实测返回空）。
+    # 所以只把交易所前缀小写，后缀保持原样；纯数字代码则补 `.BJ` 再试。
+    candidates = [raw]
+    low = raw.lower()
+    if low != raw:
+        candidates.append(low)
+    if raw[:2].isdigit() and "." not in raw:
+        candidates.append(f"{raw}.BJ")
+    if low.endswith(".bj"):
+        candidates.append(raw[:-3] + ".BJ")
+    # 去重保序
+    candidates = list(dict.fromkeys(candidates))
+
+    stmt = select(StockValuationDaily).where(StockValuationDaily.symbol.in_(candidates))
+    if start:
+        stmt = stmt.where(StockValuationDaily.trade_date >= date.fromisoformat(start))
+    if end:
+        stmt = stmt.where(StockValuationDaily.trade_date <= date.fromisoformat(end))
+    stmt = stmt.order_by(StockValuationDaily.trade_date.desc()).limit(limit)
+    rows = db.execute(stmt).scalars().all()
+    rows.reverse()   # 升序，与 kline 一致
+    return [
+        ValuationPoint(date=r.trade_date.isoformat(), pe_ttm=r.pe_ttm, pb=r.pb,
+                       total_mv=r.total_mv, circ_mv=r.circ_mv,
+                       turnover_rate=r.turnover_rate)
+        for r in rows
     ]
 
 

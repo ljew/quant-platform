@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.quant.etl-keepawake</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/Users/happyljew/quant-platform/scripts/etl_keepawake.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StandardErrorPath</key>
+	<string>/Users/happyljew/quant-platform/data/logs/etl-keepawake.err.log</string>
+	<key>StandardOutPath</key>
+	<string>/Users/happyljew/quant-platform/data/logs/etl-keepawake.out.log</string>
+	<key>StartInterval</key>
+	<integer>120</integer>
+</dict>
+</plist>
