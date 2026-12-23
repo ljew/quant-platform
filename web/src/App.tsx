@@ -17,6 +17,7 @@ const MonitorPage = lazy(() => import("./pages/MonitorPage"));
 const AutoResearchHubPage = lazy(() => import("./pages/AutoResearchHubPage"));
 const DataHealthPage = lazy(() => import("./pages/DataHealthPage"));
 const DataTimelinePage = lazy(() => import("./pages/DataTimelinePage"));
+const RotationPage = lazy(() => import("./pages/RotationPage"));
 const FundResearchPage = lazy(() => import("./pages/FundResearchPage"));
 const NewsHubPage = lazy(() => import("./pages/NewsHubPage"));
 const MarketHubPage = lazy(() => import("./pages/MarketHubPage"));
@@ -46,6 +47,7 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
     // 「卡」是内部黑话，用户说的是「策略」；因子卡也在这个库里（设计文档 09 节）
     { key: "cards", label: "策略库" },
     // 基金研究：持续性 + 持仓穿透合一（设计文档 09 节）
+    { key: "rotation", label: "行业轮动" },
     { key: "fund-research", label: "基金研究" },
     { key: "btopt", label: "回测寻优" },
     { key: "factorlab", label: "因子实验室" },
@@ -143,6 +145,7 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
     case "market": return <MarketHubPage />;
     case "strategy-overview": return <StrategyOverviewPage />;
     case "cards": return <ResearchCardsPage initialDetailId={id} initialTab={inner} />;
+    case "rotation": return <RotationPage />;
     case "fund-research": return <FundResearchPage initialTab={inner} />;
     case "btopt": return <BacktestOptimizePage inner={inner} />;
     case "factorlab": return <FactorMinePage />;

@@ -49,3 +49,23 @@ ls -lt vendor/horizon/data/mcp-runs/
 - 部分境外源（FT / Google News）经本机代理 502，已在配置里禁用；Reuters 老 feed 404 已换 URL。
 - 阈值 6.0：周末财经新闻普遍 3-6 分，7.0 会全部滤掉变成「今日无重要动态」。
 - run 产物写在 `vendor/horizon/data/mcp-runs/`，属上游目录，升级不丢（pull 不影响未跟踪文件）。
+
+
+## 每日自动跑批 + 看门狗监控（2026-12-22 加）
+
+之前 Horizon 只有按需（dsh 会话里 `hz_*`）触发，12-14 后停了 8 天无人知道。现在补成「每日跑批 + 告警」：
+
+| 组件 | 位置 | 说明 |
+|---|---|---|
+| 跑批脚本 | `scripts/horizon_daily.py` + `scripts/horizon_daily.sh` | 调 `HorizonPipelineService.run_pipeline(hours=24)`（**不是** CLI `-m src.main`，CLI 写 data/summaries，页面/看门狗读的是 `data/mcp-runs`）。产物与 MCP 同目录 |
+| 调度 | `scripts/com.quant.horizon-daily.plist` → `~/Library/LaunchAgents/` | 每天 20:55（含周末）；日志 `data/horizon/horizon_daily.log` / `.err.log` |
+| 看门狗 | `backend/app/services/framework_health.py` `_check_runtime` 的「Horizon 雷达」项 | 读 `/data/horizon-runs`（容器 ro 挂载 `vendor/horizon/data/mcp-runs`）：最新 run ≤26h OK、≤50h WARN、>50h FAIL；最新 run 无 `summary-zh.md` 或 `fetch_status ∈ {failure,not_attempted}` → WARN |
+
+**启用（沙箱里 `launchctl bootstrap` 不可用，需在终端跑一次）**：
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.quant.horizon-daily.plist
+# 立即跑一次验证（可选）：
+launchctl kickstart -k gui/$(id -u)/com.quant.horizon-daily
+```
+
+⚠️ **不要在 WorkBuddy 沙箱 Bash 里手动跑** `scripts/horizon_daily.sh`：沙箱 broker 约 60 秒会关掉文件 I/O（`sitecustomize._BrokerProtocolError: execution attempt 不存在或已关闭`），pipeline 跑到 score 写 `scored_items.json` 时必挂并留下半成品 run。在终端或 launchd 里跑正常。清理半成品 run：`rm -rf vendor/horizon/data/mcp-runs/run-<时间戳>-*`（只删没有 `summary-zh.md` 的）。
