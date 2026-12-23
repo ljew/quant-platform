@@ -15,6 +15,7 @@ from app.services import data_source, ingestion, quote_snapshot
 
 router = APIRouter(prefix="/market", tags=["market"])
 
+
 # 常见简称 → 6 位代码。仅收录“简称不是全名连续子串”的词条（如 招商银行→招行），
 # 子串能被子句 name LIKE 命中的（茅台/宁德/平安…）无需入表。可继续扩充。
 STOCK_ABBREV: dict[str, str] = {

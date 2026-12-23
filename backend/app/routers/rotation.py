@@ -1,0 +1,112 @@
+"""Read-only SW2021 dashboard. No ingestion, account or execution side effects."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+
+from app.core.datahub.industry_map import SW_L1
+
+router = APIRouter(prefix="/rotation", tags=["industry rotation"])
+ROOT = Path(__file__).resolve().parents[3]
+WINDOWS = (5, 20, 60, 120)
+
+
+def research_db() -> Path:
+    configured = os.getenv("QUANT_RESEARCH_DB") or os.getenv("QUANT_FUND_DB")
+    if configured:
+        return Path(configured).expanduser()
+    default = Path("/data/fund_research.db")
+    return default if default.is_file() else ROOT / "data/fund_research.db"
+
+
+def snapshot(db: Path, as_of: date | None, period: int) -> dict:
+    if period not in WINDOWS:
+        raise HTTPException(422, "仅支持 5、20、60、120 个交易日")
+    if not db.is_file():
+        raise HTTPException(503, "未找到研究库，请检查 QUANT_RESEARCH_DB 或 data/fund_research.db。")
+    cap = (as_of or date.today()).strftime("%Y%m%d")
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
+            conn.execute("BEGIN")
+            latest = conn.execute("SELECT max(trade_date) FROM sw_industry_daily").fetchone()[0]
+            raw = conn.execute(
+                "SELECT industry, trade_date, close FROM sw_industry_daily "
+                "WHERE trade_date IN (SELECT DISTINCT trade_date FROM sw_industry_daily "
+                "WHERE trade_date <= ? ORDER BY trade_date DESC LIMIT 181) ORDER BY trade_date",
+                (cap,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise HTTPException(503, "无法读取 sw_industry_daily，请核对研究库、表结构和读权限。") from exc
+    if not raw:
+        raise HTTPException(404, "所选日期之前没有申万行业日线，请核对日期或研究库。")
+    days = sorted({str(r[1]) for r in raw})
+    prices = {name: {} for name in SW_L1}
+    for name, day, close in raw:
+        if name in prices and isinstance(close, (int, float)) and math.isfinite(close) and close > 0:
+            prices[name][str(day)] = close
+    def iso(day):
+        return f"{day[:4]}-{day[4:6]}-{day[6:]}"
+
+    rows = []
+    for name, series in prices.items():
+        p = [series.get(day) for day in days]
+
+        def change(length, offset=0):
+            vals = p[len(p)-offset-length-1:len(p)-offset]
+            return vals[-1] / vals[0] - 1 if len(vals) == length+1 and None not in vals else None
+
+        ma = sum(p[-120:])/120 if len(p) >= 120 and None not in p[-120:] else None
+        rows.append(dict(name=name, close=p[-1], returns={w: change(w) for w in WINDOWS},
+                         prior=change(period, 5), above=p[-1] > ma if ma else None,
+                         series=p[-61:]))
+    def ranks(key):
+        valid = [key(r) for r in rows if key(r) is not None]
+        return {r["name"]: 1+sum(v > key(r) for v in valid) for r in rows if key(r) is not None}
+
+    current = ranks(lambda r: r["returns"][period])
+    old = ranks(lambda r: r["prior"])
+    for r in rows:
+        name = r["name"]
+        r["rank"] = current.get(name)
+        r["delta"] = old[name]-current[name] if name in current and name in old else None
+    rows.sort(key=lambda r: r["rank"] or 99)
+    return dict(asOf=iso(days[-1]), latest=iso(str(latest)), period=period, rows=rows,
+                dates=[iso(day) for day in days[-61:]], previous=iso(days[-6]) if len(days)>5 else None,
+                source="sw_industry_daily")
+
+
+@router.get("")
+def rotation(as_of: date | None = None, period: int = 20):
+    return snapshot(research_db(), as_of, period)
+
+
+@router.get("/archive")
+def archive():
+    # Optional local research export. Never merge a past model score into a live quote.
+    path = ROOT / "data/research/rotation_scores.json"
+    if not path.is_file():
+        raise HTTPException(404, "尚未安装观澜月末评分快照。日线轮动功能不依赖该文件。")
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        names = obj["names"]
+        assert_names = set(names) <= set(SW_L1) and len(set(names)) == len(names)
+        if not assert_names or not obj["months"]:
+            raise ValueError
+        result = []
+        for m in obj["months"]:
+            rows = []
+            for r in m["rows"]:
+                if len(r["f"]) != 5 or not all(math.isfinite(x) for x in [r["s"], *r["f"]]):
+                    raise ValueError
+                rows.append(dict(name=names[r["id"]], score=r["s"], factors=r["f"], miss=r["miss"]))
+            result.append(dict(date=m["date"], rows=sorted(rows, key=lambda x: -x["score"])))
+        return result
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(422, "评分快照格式异常，请核对数据。") from exc
