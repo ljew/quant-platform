@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 from datetime import date, datetime
 
 from sqlalchemy import select, func
@@ -250,20 +251,27 @@ def health_report(db=None) -> dict:
 
         # ========== 应用层 ==========
         apply_checks: list[dict] = []
-        mismatch = []
-        table_cls = {"kline_daily": KlineDaily, "factor_daily": FactorDaily}
-        for t, cls in table_cls.items():
-            a = db.execute(select(func.count()).select_from(cls)).scalar() or 0
-            try:
-                from app.services import duckdb_store
-                b = duckdb_store.count(t)
-            except Exception:  # noqa: BLE001
-                b = -1
-            if a != b:
-                mismatch.append(t)
-        apply_checks.append(_mk("DuckDB 同步一致性",
-                                not mismatch or all(m not in mismatch for m in ["kline_daily", "factor_daily"]),
-                                "一致" if not mismatch else f"差异:{','.join(mismatch)}", "一致"))
+        # P3（2026-12-25）：DuckDB 读路径已切到新数据中心兼容视图库，不再是 SQLite 镜像，
+        # 行数一致性不再是不变量（旧 SQLite 仍由本管道增量写入，新湖由新调度独立更新）。
+        if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+            apply_checks.append(_mk("DuckDB 同步一致性", True,
+                                    "新数据中心托管（兼容视图库）", "一致"))
+            mismatch = []
+        else:
+            mismatch = []
+            table_cls = {"kline_daily": KlineDaily, "factor_daily": FactorDaily}
+            for t, cls in table_cls.items():
+                a = db.execute(select(func.count()).select_from(cls)).scalar() or 0
+                try:
+                    from app.services import duckdb_store
+                    b = duckdb_store.count(t)
+                except Exception:  # noqa: BLE001
+                    b = -1
+                if a != b:
+                    mismatch.append(t)
+            apply_checks.append(_mk("DuckDB 同步一致性",
+                                    not mismatch or all(m not in mismatch for m in ["kline_daily", "factor_daily"]),
+                                    "一致" if not mismatch else f"差异:{','.join(mismatch)}", "一致"))
 
         paper_alive = False
         try:

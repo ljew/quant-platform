@@ -4,7 +4,7 @@ import "./rotation.css";
 
 type Num = number | null;
 type Row = {name:string; rank:Num; delta:Num; close:Num; returns:Record<number,Num>; above:boolean|null; series:Num[]};
-type Board = {asOf:string; latest:string; previous:string|null; rows:Row[]; dates:string[]; period:number};
+type Board = {quality?:{ok:boolean};asOf:string; latest:string; previous:string|null; rows:Row[]; dates:string[]; period:number};
 type Month = {date:string; rows:{name:string;score:number;factors:number[];miss:string}[]};
 const windows = [5,20,60,120];
 const pct = (x:Num) => x == null ? "—" : (x>0?"+":"")+(100*x).toFixed(2)+"%";
@@ -55,9 +55,13 @@ function Scores(){
   </section>;
 }
 
-export default function RotationPage(){
-  const [mode,tab]=useState("日线轮动"),[period,change]=useState(20),[date,asOf]=useState(""),[rev,reload]=useState(0);
-  const [data,set]=useState<Board>(),[error,fail]=useState(""),[name,choose]=useState(""),[search,filter]=useState("");
+export default function RotationPage({initial=""}:{initial?:string}){
+  const [windowId,label]=initial.split("-");
+  let industry="";
+  try{industry=decodeURIComponent(label||"")}catch{ /* invalid shared URL */ }
+
+  const [mode,tab]=useState("日线轮动"),[period,change]=useState(windows.includes(+windowId)?+windowId:20),[date,asOf]=useState(""),[rev,reload]=useState(0);
+  const [data,set]=useState<Board>(),[error,fail]=useState(""),[name,choose]=useState(industry),[search,filter]=useState("");
   useEffect(()=>{
     let live=true;set(undefined);fail("");
     get<Board>("/rotation?period="+period+(date?"&as_of="+date:"")).then(x=>{if(live)set(x)}).catch(e=>{if(live)fail(e.message)});
@@ -69,6 +73,7 @@ export default function RotationPage(){
   function select(n:string){choose(n);filter("")}
   const peak=Math.max(.0001,...ranked.map(r=>Math.abs(r.returns[period]??0)));
   return <div className="rotation">
+    {mode==="日线轮动"&&data&&!data.quality?.ok&&<strong className="lag19">{date?"历史查询":"日线未通过当前核验"} · 截至 {data.asOf}，仅供历史对照</strong>}
     <div className="rot-line"><h2>行业轮动 <small>申万一级</small></h2><div className="rot-switch">{["日线轮动","五维评分"].map(t=><button key={t} aria-pressed={mode===t} onClick={()=>tab(t)}>{t}</button>)}</div></div>
     {mode==="五维评分"?<Scores/>:<>
       <div className="rot-line"><div className="rot-switch">{windows.map(w=><button key={w} aria-pressed={period===w} onClick={()=>change(w)}>{w} 日</button>)}</div>

@@ -305,6 +305,13 @@ def sync_all(only: Optional[list[str]] = None, verbose: bool = True,
     force 基本只在怀疑指纹本身不可信时才需要。
     """
     tables = [t for t in ANALYTIC_TABLES if (not only) or (t in only)]
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # P3 读路径切换（2026-12-25）：/dbdata/quant.duckdb 已是新数据中心的兼容**视图库**
+        # （只读视图直读 ~/quant-data/lake parquet），不再允许旧 SQLite→DuckDB 搬运覆盖。
+        logger.info("DuckDB 分析库由新数据中心托管（QUANT_DUCKDB_COMPAT=1），跳过旧同步")
+        if verbose:
+            print("  [duckdb_sync] 兼容模式：分析库由新数据中心托管，跳过搬运")
+        return {}
     if not os.path.exists(SQLITE_DB):
         raise FileNotFoundError(f"SQLite 库不存在: {SQLITE_DB}")
 

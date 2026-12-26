@@ -35,18 +35,18 @@ export const lightColors: ThemeColors = {
 };
 
 export const darkColors: ThemeColors = {
-  bg: "#0f131c",
-  card: "#171c28",
+  bg: "#0c0c0f",
+  card: "#19191d",
   text: "#dbe0ea",
   muted: "#8b93a7",
-  border: "#262d3d",
+  border: "#34343b",
   header: "#090d15",
   headerText: "#e8eaf2",
-  up: "#ff5257",
-  down: "#45b854",
-  accent: "#4d82f0",
+  up: "#ff6055",
+  down: "#16cd94",
+  accent: "#639cff",
   tableStripe: "#141b2b",
-  chartBg: "#171c28",
+  chartBg: "#19191d",
   axis: "#8b93a7",
 };
 
@@ -73,7 +73,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<ThemeMode>(() => {
     const saved = localStorage.getItem("quant-theme");
     if (saved === "light" || saved === "dark") return saved;
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return "dark";
   });
 
   useEffect(() => {

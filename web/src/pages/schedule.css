@@ -1,0 +1,28 @@
+.home15>.s18{order:-5}
+.s18{background:var(--card);border:1px solid var(--border);border-radius:14px;overflow-wrap:anywhere}
+.s18 header,.s18 .s18-open,.s18-scope{display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between}
+.s18 .s18-open{width:100%;padding:14px 18px;border:0;background:transparent}
+.s18-open b,.s18 h3,.s18 a{color:var(--v9)}
+.s18-open span{font-size:13px;color:var(--muted)}
+.s18-body{padding:0 18px 18px}
+.s18-body button{font-size:13px;padding:6px 10px}
+.s18-body button[aria-pressed=true]{color:var(--v9);background:var(--v8-tint);border-color:var(--v9)}
+.s18-grid{display:grid;grid-template-columns:1.12fr 1fr;gap:16px;margin:12px 0}
+.s18-grid>div,.s18-report,.s18-scope{background:var(--bg);border-radius:12px;padding:16px;min-width:0}
+.s18 h3{font-size:16px;margin:3px 0 10px}
+.s18-plan{display:grid;align-items:center;gap:8px;grid-template-columns:minmax(100px,1fr) auto auto auto;border-top:1px solid var(--border);padding:9px 0}
+.s18-plan small,.s18-cal small{display:block;font-size:12px}
+.s18 input,.s18 select{min-width:0;background:var(--card);color:inherit;border-radius:7px;border:1px solid var(--border);padding:6px}
+.s18-save{grid-column:1/-1}
+.s18-cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;text-align:center;margin:9px 0}
+.s18 .s18-cal button{padding:2px 0;font-size:14px;line-height:1.35}
+.s18 .s18-off{color:var(--muted);background:transparent}
+.s18 .s18-warn,.s18 [role=alert]{color:#cc8134}
+.s18-scope{justify-content:flex-start}
+.s18-log{margin-top:15px}
+.s18-scroll{max-height:320px;overflow:auto}
+.s18 .s18-scroll button{display:grid;grid-template-columns:1.3fr 1fr .8fr .7fr .8fr;width:100%;text-align:left;gap:6px;padding:10px;margin-top:5px}
+.s18-report{margin:10px 0}
+.s18 pre{white-space:pre-wrap;font:inherit;max-height:340px;overflow:auto}
+@media(max-width:920px){.s18-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){.s18-body{padding:0 9px 10px}.s18-grid>div{padding:10px}.s18-plan{grid-template-columns:1fr auto auto}.s18-plan>div{grid-column:1/-1}.s18 .s18-scroll button{grid-template-columns:1.3fr 1fr}.s18-plan input{width:98px}}

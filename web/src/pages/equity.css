@@ -1,0 +1,28 @@
+.eq{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;color:var(--text);font-size:14px;line-height:1.7;font-variant-numeric:tabular-nums}
+.eq form,.eq header,.eq label{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.eq form,.eq section:first-of-type{grid-column:1/-1}
+.eq h2,.eq h3{margin:0}.eq h3{font-size:16px}.eq h2{font-size:22px;margin-right:auto}
+.eq small{font-weight:400;color:var(--muted);font-size:12px}
+.eq input,.eq button,.eq section{border:1px solid var(--border);background:var(--card);border-radius:9px;padding:7px 12px;color:inherit;font:inherit;min-width:0}
+.eq button{cursor:pointer}.eq button:hover,.eq button[aria-pressed=true],.eq form button:last-child{background:#2056ca;color:white}
+.eq section{padding:16px;border-radius:14px;overflow-wrap:anywhere}
+.eq-strip{display:grid;grid-template-columns:repeat(4,1fr);margin-top:10px;gap:12px}
+.eq-strip div{background:var(--bg);border-radius:9px;padding:12px}
+.eq strong{display:block;font-size:21px}.eq-scroll{overflow:auto;max-height:270px}
+.eq table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap;margin:9px 0}
+.eq th,.eq td{text-align:right;padding:6px;border-bottom:1px solid var(--border)}
+.eq th:first-child,.eq td:first-child{text-align:left}
+.eq th{background:var(--bg);position:sticky;top:0}.eq-bar{height:8px;background:var(--bg);margin:7px 0}
+.eq-bar i{height:100%;display:block;background:#3576da;border-radius:5px}
+.eq section>div:not(.eq-scroll){margin-top:12px}
+.eq label{margin:10px 0}.eq label input{width:72%;box-sizing:border-box}
+@media(max-width:960px){.eq{grid-template-columns:minmax(0,1fr)}.eq-strip{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:760px){
+ div:has(>aside+main .eq){flex-direction:column}
+ aside:has(+main .eq){width:100%!important;height:auto!important;position:static!important;padding:8px!important}
+ aside:has(+main .eq)>div{display:none}
+ aside:has(+main .eq)>nav{flex-direction:row!important;overflow-x:auto}
+ aside:has(+main .eq)>nav button{white-space:nowrap;flex-shrink:0}
+ main:has(.eq){padding:12px!important}
+ .eq strong{font-size:16px}.eq form input{width:90px}
+}
