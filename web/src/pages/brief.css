@@ -1,0 +1,13 @@
+.studio .brief14{border-top:3px solid var(--v9);overflow-wrap:anywhere}
+.brief14 h2{margin:0;font-size:22px}
+.brief14 .brief-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.brief14 .brief-tabs button[aria-pressed=true],.brief14 article span{background:color-mix(in srgb,var(--v9) 11%,var(--card));color:var(--v9);border-color:var(--v9)}
+.brief14 article{display:grid;grid-template-columns:108px minmax(0,1fr) auto;align-items:center;gap:12px;padding:14px 0;border-top:1px solid var(--border)}
+.brief14 article span{display:inline-block;padding:2px 9px;border-radius:6px;font-size:13px}
+.brief14 article small,.brief14 article button,.brief14 article a{display:block;margin:4px 0}
+.brief14 article p{color:var(--muted);margin:2px 0}
+.brief14 details{margin:10px 0}
+.brief14 summary{cursor:pointer}
+.brief14 a{color:var(--v9)}
+.archive select{color:inherit;background:var(--bg);border:1px solid var(--border);padding:7px;border-radius:6px;max-width:65%}
+@media(max-width:640px){.brief14 article{grid-template-columns:minmax(0,1fr);gap:4px}.brief14 article>div{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.brief14 article>div:nth-child(2){display:block}}

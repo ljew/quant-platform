@@ -84,7 +84,14 @@ def snapshot(db: Path, as_of: date | None, period: int) -> dict:
 
 @router.get("")
 def rotation(as_of: date | None = None, period: int = 20):
-    return snapshot(research_db(), as_of, period)
+    from app import sw_guard
+    path=research_db()
+    result=snapshot(path, as_of, period)
+    if as_of is None:
+        result["quality"]=sw_guard.status(path)
+        if result["asOf"].replace("-","")!=result["quality"].get("expected"):
+            result["quality"]["ok"]=False
+    return result
 
 
 @router.get("/archive")
@@ -110,3 +117,9 @@ def archive():
         return result
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         raise HTTPException(422, "评分快照格式异常，请核对数据。") from exc
+
+
+@router.get("/health20")
+def health20():
+    from app import sw_guard
+    return sw_guard.status(research_db())

@@ -1,0 +1,10 @@
+.qd-home section.health20{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;border:1px solid var(--border);background:linear-gradient(110deg,#8a71eb12,transparent 70%),var(--card)}
+.health20>div>small{letter-spacing:.08em;color:var(--v8-blue)}
+.terminal .qd-home .health20 h3{font-size:19px;margin:7px 0}
+.terminal .qd-home .health20 h3:before{display:none}
+.health20 span,.health20 details p{color:var(--muted);line-height:1.65}
+.health20 summary{cursor:pointer;font-size:13px;padding:8px 12px;background:var(--v8-tint);border-radius:8px}
+.health20 details{max-width:54%}
+.trend20 svg{width:100%;height:33px;display:block;margin:6px auto 0}
+.cp-main:has(>section:only-child){grid-template-columns:1fr}
+@media(max-width:760px){.qd-home section.health20{align-items:stretch;flex-direction:column;padding:14px}.health20 details{max-width:none}.terminal .qd-home .health20 h3{font-size:17px}}

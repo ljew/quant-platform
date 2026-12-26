@@ -1,10 +1,17 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import "./simple19.css"
+import { useRef, lazy, Suspense, useEffect, useState } from "react";
+import DeskPage from "./pages/DeskPage";
 import TodayPage from "./pages/TodayPage";
-import { Hub } from "./components/Hub";
-import { sidebarTheme, useTheme } from "./theme";
+import "./terminal.css";
+import "./dual.css";
+const Studio = lazy(() => import("./pages/Studio"));
+import { useTheme } from "./theme";
 
 // 首页保持直出，其余页面按导航拆分，避免一次性下载全部研究与管理模块。
 const BacktestOptimizePage = lazy(() => import("./pages/BacktestOptimizePage"));
+const AssistantPage = lazy(() => import("./pages/AssistantPage"));
+const EquityPage = lazy(() => import("./pages/EquityPage"));
+const PersonalPage = lazy(() => import("./pages/PersonalPage"));
 const PaperPage = lazy(() => import("./pages/PaperPage"));
 const FactorMinePage = lazy(() => import("./pages/FactorMinePage"));
 const StrategyOverviewPage = lazy(() => import("./pages/StrategyOverviewPage"));
@@ -34,7 +41,10 @@ const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
 type HubKey = "today" | "research" | "track" | "data" | "agent";
 
 const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; label: string }[] }[] = [
-  { key: "today", label: "今日观点", icon: "☀", tabs: [
+  { key: "today", label: "投研工作台", icon: "☀", tabs: [
+    { key: "desk", label: "今日总览" },
+    { key: "assistant", label: "投研助手" },
+    { key: "equity", label: "个股研究" },
     { key: "today", label: "今日观点" },
     // 资讯库：全部 / 境外 / 四时段报告 / 公众号 合一（设计文档 08 节：3 个 tab）
     { key: "news", label: "资讯库" },
@@ -56,6 +66,7 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
   ] },
   { key: "track", label: "组合跟踪", icon: "◷", tabs: [
     // 模拟盘 + 镜像 / 实验合成一张表（设计文档 10 节），tab 名改「组合」
+    { key: "personal", label: "个人组合" },
     { key: "paper", label: "组合" },
     { key: "signal", label: "信号组合" },
   ] },
@@ -109,6 +120,7 @@ const LEGACY_TAB_MAP: Record<string, string> = {
 };
 
 function findHub(sub: string): { hub: HubKey; sub: string } | null {
+  if(sub==="ai")return {hub:"today" as HubKey,sub}
   const mapped = LEGACY_TAB_MAP[sub] ?? sub;
   for (const h of HUBS) {
     if (h.tabs.some((t) => t.key === mapped)) return { hub: h.key, sub: mapped };
@@ -135,20 +147,26 @@ function parseHash(raw: string): Nav | null {
 
 function initialNav(): Nav {
   const raw = typeof window !== "undefined" ? window.location.hash.replace(/^#/, "") : "";
-  return parseHash(raw) || { hub: "today", sub: "today" };
+  if(raw)return parseHash(raw) || {hub:"today",sub:"desk"}
+  try{if(localStorage.getItem("quant.entry")==="ai")return {hub:"today",sub:"ai"}}catch{}
+  return {hub:"today",sub:"desk"}
 }
 
 function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: string }) {
   switch (sub) {
+    case "desk": return <DeskPage />;
+    case "assistant": return <AssistantPage />;
+    case "equity": return <EquityPage key={inner} initial={inner} />;
     case "today": return <TodayPage />;
     case "news": return <NewsHubPage />;
     case "market": return <MarketHubPage />;
     case "strategy-overview": return <StrategyOverviewPage />;
     case "cards": return <ResearchCardsPage initialDetailId={id} initialTab={inner} />;
-    case "rotation": return <RotationPage />;
+    case "rotation": return <RotationPage key={inner} initial={inner} />;
     case "fund-research": return <FundResearchPage initialTab={inner} />;
     case "btopt": return <BacktestOptimizePage inner={inner} />;
     case "factorlab": return <FactorMinePage />;
+    case "personal": return <PersonalPage />;
     case "paper": return <PaperPage inner={inner} />;
     case "signal": return <SignalPage />;
     case "attribution": return <AttributionPage />;
@@ -165,13 +183,57 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
 }
 
 /** 应用骨架：左侧 4 入口导航 + 枢纽页（二级 Tab）。 */
+const primary = [
+  ["desk","今日总览","▦"],["market","市场行情","⌁"],["rotation","行业轮动","◈"],
+  ["equity","个股研究","⌕"],["personal","个人组合","◫"],["cards","策略库","▤"]
+]
+function Directory({sub,tspUrl,close}:{sub:string;tspUrl:string;close:()=>void}){
+  const ref=useRef<HTMLDialogElement>(null)
+  const [query,search]=useState("")
+  const q=query.trim().toLowerCase()
+  const groups=[...HUBS,{key:"help",label:"外部与帮助",tabs:[
+    {key:tspUrl,label:"TSP 工作台"},{key:"/docs/architecture.html",label:"系统架构设计"},
+    {key:"/docs/manual.html",label:"使用说明书"},{key:"/docs/methodology.html",label:"量化方法论"}
+  ]}].map(g=>({...g,tabs:g.tabs.filter(t=>(g.label+t.label+t.key+(t.key==="paper"?"模拟组合":"")).toLowerCase().includes(q))})).filter(g=>g.tabs.length)
+  function show(){search("");ref.current?.showModal();ref.current?.querySelector("input")?.focus()}
+  useEffect(()=>{
+    function key(e:KeyboardEvent){
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();show()}
+    }
+    window.addEventListener("keydown",key)
+    return ()=>window.removeEventListener("keydown",key)
+  },[])
+  return <><button className="all19" title="全部功能" aria-label="全部功能" onClick={show}><i>⊞</i><span>全部功能</span><kbd>⌘ K</kbd></button>
+    <dialog className="dir19" ref={ref} aria-label="全部功能" onClick={e=>{if(e.target===ref.current)ref.current.close()}}>
+      <div><header><input placeholder="搜索功能，例如 数据管道" aria-label="搜索功能" value={query} onChange={e=>search(e.target.value)}
+        onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing&&q)ref.current?.querySelector("a")?.click()}}/>
+        <button onClick={()=>ref.current?.close()} aria-label="关闭目录">×</button></header>
+        {!groups.length&&<p>未找到功能，请换个关键词。</p>}
+        {groups.map(g=><section key={g.key}><b>{g.label}</b><div>{g.tabs.map(t=><a key={t.key} href={g.key==="help"?t.key:"#"+t.key}
+          target={g.key==="help"?"_blank":undefined} rel="noreferrer" aria-current={sub===t.key?"page":undefined}
+          onClick={()=>{ref.current?.close();close()}}>{t.key==="strategy-overview"?"策略总览":t.key==="paper"?"模拟组合":t.label}</a>)}</div></section>)}
+      </div>
+    </dialog></>
+}
+
 export default function App() {
   const [{ hub, sub, id, inner }, setNav] = useState<Nav>(initialNav);
-  const setHub = (h: HubKey) => setNav((n) => ({ ...n, hub: h }));
-  const setSub = (s: string) => setNav((n) => ({ ...n, sub: s }));
-  const { mode, colors, toggle } = useTheme();
-  const sb = sidebarTheme;
-
+  const {mode,toggle}=useTheme()
+  const ai=sub==="ai"
+  const [back,remember]=useState("desk")
+  const [started,visit]=useState(ai)
+  useEffect(()=>{
+    if(ai)visit(true)
+    else remember(sub+(id||inner?"/"+(id||0):"")+(inner?"/"+inner:""))
+    try{localStorage.setItem("quant.entry",ai?"ai":"classic")}catch{}
+  },[ai,sub,id,inner])
+  const modes=<div className="dual-switch" aria-label="工作方式">
+    <a href={"#"+(ai?back:sub)} aria-current={!ai?"page":undefined} onClick={e=>{if(!ai)e.preventDefault()}}>古法投研</a>
+    <a href="#ai" aria-current={ai?"page":undefined}>✧ AI 投研</a>
+  </div>
+  const [compact,fold]=useState(false)
+  const [drawer,open]=useState(false)
+  useEffect(()=>{open(false)},[sub])
   // 地址栏 hash 跟随当前页：刷新不回首页、也方便存链接直达（如 /#wechat、/#cards/384）
   useEffect(() => {
     // inner 但无 id 时补一个 0 占位（如 #fund-research/0/holding）：
@@ -229,133 +291,33 @@ export default function App() {
   const host = window.location.hostname || "127.0.0.1";
   const tspUrl = `http://${host === "localhost" ? "127.0.0.1" : host}:3018/`;
 
-  return (
-    <div style={{ display: "flex", minHeight: "100vh", background: colors.bg, color: colors.text }}>
-      {/* —— 左侧导航栏 —— */}
-      <aside
-        style={{
-          width: 176,
-          flexShrink: 0,
-          background: sb.bg,
-          display: "flex",
-          flexDirection: "column",
-          padding: "20px 12px",
-          position: "sticky",
-          top: 0,
-          height: "100vh",
-          boxSizing: "border-box",
-        }}
-      >
-        {/* 品牌 */}
-        <div style={{ padding: "0 10px 18px", borderBottom: `1px solid ${sb.divider}`, marginBottom: 14 }}>
-          <div style={{ color: sb.brand, fontWeight: 700, fontSize: 15.5, letterSpacing: 1 }}>QUANT·DESK</div>
-          <div style={{ color: sb.text, fontSize: 11, marginTop: 3, letterSpacing: 2 }}>个人投研平台</div>
-        </div>
-        {/* 导航：4 个一级入口 */}
-        <nav style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1 }}>
-          {HUBS.map((n) => {
-            const active = hub === n.key;
-            return (
-              <button
-                key={n.key}
-                onClick={() => { setHub(n.key); setSub(n.tabs[0].key); }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "9px 12px",
-                  borderRadius: 8,
-                  border: 0,
-                  cursor: "pointer",
-                  fontSize: 13.5,
-                  textAlign: "left",
-                  background: active ? sb.activeBg : "transparent",
-                  color: active ? sb.activeText : sb.text,
-                  fontWeight: active ? 600 : 400,
-                  transition: "background .15s,color .15s",
-                }}
-                onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = sb.hoverBg; }}
-                onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
-              >
-                <span style={{ fontSize: 15, width: 18, textAlign: "center" }}>{n.icon}</span>
-                {n.label}
-              </button>
-            );
-          })}
-          {/* TSP 工作台：独立容器服务，点开新窗口，不做内嵌/路由整合 */}
-          <a
-            href={tspUrl}
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              display: "flex", alignItems: "center", gap: 10,
-              padding: "9px 12px", borderRadius: 8, border: 0,
-              cursor: "pointer", fontSize: 13.5, textAlign: "left",
-              color: sb.text, textDecoration: "none",
-              transition: "background .15s,color .15s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = sb.hoverBg)}
-            onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-          >
-            <span style={{ fontSize: 15, width: 18, textAlign: "center" }}>◈</span>
-            TSP 工作台
-          </a>
-        </nav>
-        {/* 底部：文档链接 + 主题切换 + 版本 */}
-        <div style={{ borderTop: `1px solid ${sb.divider}`, paddingTop: 12, marginTop: 12 }}>
-          <div style={{ padding: "0 12px 8px", display: "flex", flexDirection: "column", gap: 2 }}>
-            <a href="/docs/architecture.html" target="_blank" rel="noreferrer"
-              style={{ color: sb.text, fontSize: 12.5, textDecoration: "none", padding: "4px 0" }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = sb.activeText)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = sb.text)}>
-              <span style={{ marginRight: 8 }}>📐</span>系统架构设计
-            </a>
-            <a href="/docs/manual.html" target="_blank" rel="noreferrer"
-              style={{ color: sb.text, fontSize: 12.5, textDecoration: "none", padding: "4px 0" }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = sb.activeText)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = sb.text)}>
-              <span style={{ marginRight: 8 }}>📖</span>使用说明书
-            </a>
-            <a href="/docs/methodology.html" target="_blank" rel="noreferrer"
-              style={{ color: sb.text, fontSize: 12.5, textDecoration: "none", padding: "4px 0" }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = sb.activeText)}
-              onMouseLeave={(e) => (e.currentTarget.style.color = sb.text)}>
-              <span style={{ marginRight: 8 }}>📚</span>量化方法论
-            </a>
-          </div>
-          <button
-            onClick={toggle}
-            style={{
-              width: "100%",
-              padding: "7px 12px",
-              borderRadius: 8,
-              border: 0,
-              background: "transparent",
-              color: sb.text,
-              cursor: "pointer",
-              fontSize: 12.5,
-              textAlign: "left",
-            }}
-          >
-            <span style={{ marginRight: 8 }}>{mode === "dark" ? "☀" : "☾"}</span>
-            {mode === "dark" ? "浅色模式" : "暗色模式"}
-          </button>
-          <div style={{ color: sb.text, fontSize: 10.5, padding: "6px 12px", opacity: 0.6 }}>v2.1 · 四入口九页面 · 本机</div>
-        </div>
-      </aside>
-
-      {/* —— 主内容区 —— */}
-      <main style={{ flex: 1, minWidth: 0, padding: "22px 26px 40px" }}>
-        <Hub
-          tabs={activeHub.tabs}
-          active={sub}
-          onChange={setSub}
-        >
-          <Suspense fallback={<div role="status" style={{ padding: 36, color: colors.muted }}>页面加载中…</div>}>
-            <HubContent sub={sub} id={id} inner={inner} />
-          </Suspense>
-        </Hub>
-      </main>
+  return <>
+    {(ai||started)&&<div hidden={!ai}>
+      <Suspense fallback={<p>载入研究工作区…</p>}><Studio modes={modes} toggle={toggle} dark={mode==="dark"}/></Suspense>
+    </div>}
+    {!ai&&<div className={"terminal"+(compact?" compact":"")+(drawer?" drawer":"")}>
+    {drawer&&<button className="v8-mask" aria-label="关闭菜单" onClick={()=>open(false)}/>}
+    <div className="v8-side">
+      <div className="v8-brand"><b>◩</b><strong>Quant Desk</strong><button aria-label="折叠导航" onClick={()=>fold(!compact)}>{compact?"›":"‹"}</button></div>
+      <nav aria-label="常用功能">
+        {primary.map(([key,label,icon])=><a key={key} href={"#"+key} title={label} aria-label={label} onClick={()=>open(false)} aria-current={sub===key?"page":undefined}><i>{icon}</i><span>{label}</span></a>)}
+        <Directory sub={sub} tspUrl={tspUrl} close={()=>open(false)}/>
+      </nav>
+      <a href="#datahealth" title="数据健康" aria-label="数据健康" aria-current={sub==="datahealth"?"page":undefined} onClick={()=>open(false)}><i>◎</i><span>数据健康</span></a>
+      <button className="v8-mode" onClick={toggle} aria-label="切换主题">{mode==="dark"?"☼":"☾"} <span>{mode==="dark"?"浅色模式":"暗色模式"}　·　V20</span></button>
     </div>
-  );
+    <main>
+      <div className="v8-top">
+        <button aria-label="打开导航" onClick={()=>open(true)}>☰</button>
+        <b>{activeHub.tabs.find(t=>t.key===sub)?.label}</b>
+        <span className="hub-caption">{activeHub.label}</span>
+        {modes}
+
+      </div>
+      <Suspense fallback={<div role="status" style={{padding:36}}>页面加载中…</div>}>
+        <HubContent sub={sub} id={id} inner={inner}/>
+      </Suspense>
+    </main>
+  </div>}
+  </>
 }

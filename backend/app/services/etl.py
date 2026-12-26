@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import select, func, or_, and_
@@ -947,22 +948,30 @@ def run_etl(db: Session | None = None, universe: list[str] | None = None,
         db = SessionLocal()
     ed = date.today()
     stats: dict = {"index_kline": 0, "kline": 0, "attrs": 0, "factors": 0}
+    compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
 
-    # E: 指数日K + 股票属性
-    stats["index_kline"] = extract_index_incremental(db, ed)
-    stats["attrs"] = extract_attributes(db)
+    if compat:
+        # 二期（2026-12-25）：行情/估值/指数/复权由新数据中心 daily_sync_legacy 写入 SQLite，
+        # 旧平台不再自己拉 tushare，只算因子（compute_factor_cross_section 读 SQLite）。
+        stats["compat_skip_extract"] = True
+        syms = universe or _get_universe(db)
+        stats["universe"] = len(syms)
+    else:
+        # E: 指数日K + 股票属性
+        stats["index_kline"] = extract_index_incremental(db, ed)
+        stats["attrs"] = extract_attributes(db)
 
-    # E: 核心池个股日K 增量（tushare 前复权）
-    syms = universe or _get_universe(db)
-    logger.info("核心池 %d 只，开始增量拉取…", len(syms))
-    stats["universe"] = len(syms)
+        # E: 核心池个股日K 增量（tushare 前复权）
+        syms = universe or _get_universe(db)
+        logger.info("核心池 %d 只，开始增量拉取…", len(syms))
+        stats["universe"] = len(syms)
 
-    def _kline_prog(i, n, total):
-        if progress:
-            progress(0.15 + 0.45 * i / max(n, 1), f"拉取K线 {i}/{n}（已新增 {total} 行）")
+        def _kline_prog(i, n, total):
+            if progress:
+                progress(0.15 + 0.45 * i / max(n, 1), f"拉取K线 {i}/{n}（已新增 {total} 行）")
 
-    stats["kline"] = extract_kline_incremental(db, syms, date.today() - timedelta(days=30), ed,
-                                               progress=_kline_prog)
+        stats["kline"] = extract_kline_incremental(db, syms, date.today() - timedelta(days=30), ed,
+                                                   progress=_kline_prog)
 
     # T: 因子计算（最新交易日截面）
     if progress:
@@ -980,8 +989,8 @@ def run_etl(db: Session | None = None, universe: list[str] | None = None,
     if progress:
         progress(0.9, f"因子截面落库 {stats['factors']} 条")
 
-    # L: DuckDB 同步
-    if not no_duckdb:
+    # L: DuckDB 同步（兼容模式下分析库已由新数据中心提供，跳过）
+    if not no_duckdb and not compat:
         load_sync_duckdb()
     if progress:
         progress(1.0, "ETL 完成")

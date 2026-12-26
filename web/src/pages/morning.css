@@ -1,0 +1,15 @@
+.studio .morning{border-top:3px solid var(--v9);overflow-wrap:anywhere}
+.morning header b{font-size:18px}
+.mb-tabs{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.mb-tabs select{background:var(--card);color:inherit;padding:7px;border:1px solid var(--border);border-radius:6px}
+.morning button[aria-pressed=true]{border-color:var(--v9);background:color-mix(in srgb,var(--v9) 9%,var(--card))}
+.mb-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px 0}
+.mb-grid button{text-align:left;min-width:0}
+.mb-grid small{display:block}
+.mb-grid div{font-size:21px;font-weight:600}
+.mb-grid i{display:block;height:3px;background:var(--v9)}
+.morning hr,.morning details{border:0;border-top:1px solid var(--border);margin:14px 0}
+.morning summary{cursor:pointer;padding-top:10px}
+.studio .st-hero{padding:6px 0}
+.studio .st-hero div{display:none}
+@media(max-width:650px){.mb-grid{grid-template-columns:repeat(2,1fr)}}

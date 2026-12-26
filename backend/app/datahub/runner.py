@@ -605,6 +605,10 @@ def step_sync_duckdb(db) -> int:
         print(f"[sync_duckdb] {note}", flush=True)
         return 0
     if not res:
+        if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+            _STEP_STATS.setdefault("sync_duckdb", {})["note"] = (
+                "分析库由新数据中心托管（兼容视图库），跳过旧搬运")
+            return 0
         # 指纹一致整表跳过：不能只报 0 行（历史上「0 行绿着但分析库冻结」坑过），
         # 明确写出跳过了哪些表，让这一步在步骤图上一眼可辨。
         _STEP_STATS.setdefault("sync_duckdb", {})["note"] = "指纹一致，8 张表未搬运"
@@ -823,6 +827,12 @@ STEPS = [
     ("sync_duckdb", step_sync_duckdb),
 ]
 
+# 二期（2026-12-25）：行情/估值/指数/复权由新数据中心供给（新湖 daily_market → 17:22 SQLite 同步），
+# 旧平台在兼容模式下跳过这些采集步骤，不再重复打 tushare；文本采集与因子计算保留。
+_COMPAT_SKIP_STEPS = {
+    "extract_index_kline", "extract_stock_kline", "extract_attributes", "clean_bars",
+}
+
 
 # ─────────────────── 步骤后置断言（数据不变量）───────────────────
 #
@@ -844,6 +854,11 @@ def _post_duckdb_synced(db) -> tuple[bool, str]:
     行数一致不代表搬的是最新数据，所以要比日期，不比行数。
     """
     from app.config import DUCKDB_PATH
+
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # P3（2026-12-25）：分析库已换成新数据中心兼容视图库，不再由 SQLite 搬运而来，
+        # 两者「最新日一致」的不变量前提消失（新湖有独立调度，滞后由数据中心 checks 负责）。
+        return True, ""
 
     sqlite_latest = db.execute(select(func.max(KlineDaily.trade_date))).scalar()
     if not sqlite_latest:
@@ -937,6 +952,18 @@ def run_pipeline(trigger: str = "manual", only: list[str] | None = None,
         first_error = None
         for name, fn in STEPS:
             if only and name not in only:
+                continue
+            if os.getenv("QUANT_DUCKDB_COMPAT") == "1" and name in _COMPAT_SKIP_STEPS:
+                # 二期（2026-12-25）：行情/估值/指数/复权改由新数据中心供给——
+                # 新湖 daily_market 17:15 落盘 → daily_sync_legacy 17:22 写入 SQLite quant_dev.db。
+                # 旧平台不再自己拉 tushare 行情，只保留文本采集、情绪、因子计算。
+                log = PipelineStepLog(run_id=run_id, name=name, status="SKIPPED")
+                log.started_at = datetime.now()
+                log.finished_at = log.started_at
+                log.duration_sec = 0
+                log.message = "新湖供数（QUANT_DUCKDB_COMPAT=1）：行情/估值/指数由 daily_sync_legacy 写入 SQLite"
+                db.add(log)
+                db.commit()
                 continue
             log = PipelineStepLog(run_id=run_id, name=name, status="OK")
             t0 = time.time()

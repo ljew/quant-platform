@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import init_db
 from app.routers import data, market, strategy, paper, hedge, monitor, factor, llm, signal, agent, news, auto, research, live_ops, wechat, etf_flow, reports, fund, agent_portal, approvals, horizon
-from app.routers import rotation
+from app.routers import rotation, personal, equity, assistant, director, desk_schedule
 from app.schemas import HealthResponse
 
 import logging
@@ -43,6 +43,12 @@ app.add_middleware(
 )
 
 app.include_router(rotation.router, prefix=settings.api_prefix)
+app.include_router(personal.router, prefix=settings.api_prefix)
+app.include_router(equity.router, prefix=settings.api_prefix)
+app.include_router(assistant.router, prefix=settings.api_prefix)
+app.include_router(director.router, prefix=settings.api_prefix)
+app.include_router(desk_schedule.router, prefix=settings.api_prefix)
+app.on_event("shutdown")(desk_schedule.shutdown)
 app.include_router(market.router, prefix=settings.api_prefix)
 app.include_router(data.router, prefix=settings.api_prefix)
 app.include_router(strategy.router, prefix=settings.api_prefix)
@@ -116,6 +122,9 @@ def on_startup():
             "QUANT_SCHEDULERS=0：跳过全部调度器（影子容器/冒烟测试模式）")
         return
 
+    desk_schedule.start()
+    from app import sw_guard
+    sw_guard.start()
     from app.core.engine.paper_scheduler import start_paper_scheduler
     start_paper_scheduler()
     # 研究流水线每日定时（17:30 交易日，含补跑；与 data_scheduler 并存，均幂等）

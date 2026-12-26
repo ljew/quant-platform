@@ -1,0 +1,16 @@
+.mem13 .mem-toggle{width:100%;text-align:left;color:var(--v9);font-weight:600}
+.mem13 .unit{margin-top:10px;overflow-wrap:anywhere;border-top:3px solid var(--v9)}
+.mem13 header b{font-size:18px}
+.mem13 .mem-line,.mem13 .mem-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
+.mem13 select,.mem13 input{background:var(--bg);border:1px solid var(--border);border-radius:7px;color:inherit;font:inherit;padding:7px;max-width:100%}
+.mem13 input{flex:1;min-width:150px}
+.mem13 button[aria-pressed=true]{border-color:var(--v9);color:var(--v9)}
+.mem-cards,.mem-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}
+.mem-cards>div,.mem13 article{background:var(--bg);padding:14px;border-radius:10px}
+.mem-cards strong{display:block;color:var(--v9);font-size:24px}
+.mem-columns{grid-template-columns:repeat(2,minmax(0,1fr))}
+.mem13 article{margin-bottom:10px}
+.mem13 article b{display:block;margin-top:6px}
+.mem13 article button{margin:3px 5px 3px 0;font-size:13px}
+.mem-bar i{background:var(--v9);height:5px;border-radius:5px}
+@media(max-width:650px){.mem-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.mem-columns{grid-template-columns:minmax(0,1fr)}}

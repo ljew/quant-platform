@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 import re
 
 import aiohttp
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 # 端口 3081 而不是 3080：智能体是**独立的一套 dsh**（DSH_HOME=~/quant-agent，
 # profile=quant），不跟日常用的标准 dsh 共服务。改前端、改 preset 白名单、
 # 加 MCP 都只影响这一套；标准 dsh 的 profile 保持原样，他打开还是熟悉的样子。
-DSH_UPSTREAM = "http://host.docker.internal:3081"
+DSH_UPSTREAM = "http://host.docker.internal:3081" if Path("/.dockerenv").exists() else "http://127.0.0.1:3081"
 # dsh 每次启动都会打印带 token 的 URL，由 dsh-web.sh 落到这个文件
 TOKEN_LOG = BASE_DIR / "data" / "agent_portal.log"
 

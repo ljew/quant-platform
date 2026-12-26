@@ -262,7 +262,7 @@ def set_default(db, pid: int) -> bool:
 
 # ============ HTTP 通道（唯一实现） ============
 def chat(cfg: dict, messages: list[dict], *, temperature: float = 0.3,
-         timeout: int = 90, max_tokens: int = 1200) -> str:
+         timeout: int = 90, max_tokens: int = 1200, usage: dict | None = None) -> str:
     """调用 OpenAI 兼容的 ``chat/completions``。所有 HTTP 细节集中在此。"""
     if not cfg.get("configured"):
         raise LLMUnavailable("未配置大模型通道：请在因子挖掘页配置，或设置环境变量 QUANT_LLM_API_KEY")
@@ -294,6 +294,11 @@ def chat(cfg: dict, messages: list[dict], *, temperature: float = 0.3,
     except Exception as e:  # noqa: BLE001
         raise LLMUnavailable(f"模型调用失败：{type(e).__name__}: {e}") from e
     try:
+        if usage is not None and isinstance(body, dict) and isinstance(body.get("usage"), dict):
+            for key in ("prompt_tokens", "completion_tokens"):
+                count = body["usage"].get(key)
+                if type(count) is int and 0 <= count <= 10**10:
+                    usage[key] = count
         return body["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError) as e:
         raise LLMUnavailable(f"模型返回结构异常：{str(body)[:200]}") from e

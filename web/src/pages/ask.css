@@ -1,0 +1,25 @@
+.ask{max-width:1100px;margin:auto;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);color:var(--text);font-size:14px;line-height:1.75;font-variant-numeric:tabular-nums}
+.ask h2,.ask h3{margin:0}.ask h2{font-size:21px}.ask h3{font-size:16px}
+.ask form,.ask header{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.ask section,.ask button,.ask input{border:1px solid var(--border);background:var(--card);color:inherit;font:inherit;border-radius:10px;padding:10px 14px;min-width:0}
+.ask section{padding:20px;overflow-wrap:anywhere}.ask section:first-of-type{border-top:3px solid #2362ce}
+.ask input{flex:1;background:var(--bg)}.ask button{cursor:pointer;padding:6px 14px}
+.ask form button,.ask header a+button{background:#215bc2;color:white;padding:10px 20px}
+.ask a,.ask-ex b{color:#346fcb;text-decoration:none}
+.ask small{display:block;font-size:12px;color:var(--muted);margin-top:8px}
+.ask section header{margin:10px 0}.ask article{background:var(--bg);white-space:pre-wrap;padding:14px}
+.ask-ex{display:grid;gap:12px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.ask-ex button{padding:16px;text-align:left;display:flex;flex-direction:column;gap:6px}
+.ask button:hover{border-color:#306ac7}.ask button:disabled{opacity:.6}
+.ask-list{overflow:auto;max-height:370px}.ask table{width:100%;white-space:nowrap;border-collapse:collapse}
+.ask td,.ask th{padding:9px;text-align:right;border-bottom:1px solid var(--border)}
+.ask th{background:var(--bg);position:sticky;top:0}.ask td:first-child,.ask th:first-child{text-align:left}
+@media(max-width:760px){
+ div:has(>aside+main .ask){flex-direction:column}
+ aside:has(+main .ask){width:100%!important;height:auto!important;position:static!important;padding:8px!important}
+ aside:has(+main .ask)>div{display:none}
+ aside:has(+main .ask)>nav{flex-direction:row!important;overflow-x:auto}
+ aside:has(+main .ask)>nav button{white-space:nowrap;flex-shrink:0}
+ main:has(.ask){padding:12px!important}
+ .ask-ex{grid-template-columns:1fr}.ask section{padding:12px}
+}

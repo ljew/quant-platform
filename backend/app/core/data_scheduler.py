@@ -510,6 +510,11 @@ def _refresh_membership_if_due(now: datetime) -> bool:
     本函数挂在每日数据任务成功之后：幂等（快照够新即跳过）、低频（6 个核心指数，
     每月实际 ~6 次在线调用）、失败不影响主流程。拉取成功后同步 DuckDB 该表。
     """
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期（2026-12-25）：核心指数成分月度快照由新数据中心 daily_index_membership（17:20）
+        # 刷新（standard.index_membership）并经 daily_sync_legacy 写入 quant_dev.db，
+        # 旧平台不再直连 csindex/新浪；回测缺月时 get_membership 的在线兜底仍保留。
+        return False
     from datetime import timedelta
 
     from sqlalchemy import func, select
@@ -578,6 +583,10 @@ def _refresh_valuation_if_due(now: datetime) -> bool:
     （估值是 daily_basic 按日全市场，一天一次调用，成本很低）。
     失败只记日志、按 _RETRY_GAP 重试，不影响主流程。
     """
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期（2026-12-25）：stock_valuation_daily + market_valuation_daily 由新数据中心
+        # daily_sync_legacy（17:22）写入，旧平台不再直连 tushare daily_basic。
+        return False
     global _VAL_LAST_TRY
     if (now.hour, now.minute) < (19, 30):
         return False
@@ -623,6 +632,10 @@ def _refresh_financials_if_due(now: datetime) -> bool:
     逻辑见 `services/financials.py`：按法定披露截止日算「本应已有」的期次，
     落后就拉，截止日后 45 天内允许重拉以捞晚披露与更正。
     """
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期（2026-12-25）：financials_raw / fundamentals_history 由新数据中心
+        # daily_sync_legacy（17:22，来自新湖 daily_financials）写入，旧平台不再直连 tushare。
+        return False
     global _FIN_LAST_TRY
     if now.timestamp() - _FIN_LAST_TRY < _FIN_GAP:
         return False

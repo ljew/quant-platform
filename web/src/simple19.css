@@ -1,0 +1,31 @@
+.terminal .v8-side nav{padding-top:16px}
+.terminal .v8-side nav>a,.terminal .all19{padding:11px 10px;border-radius:8px;margin-bottom:4px}
+.terminal .all19{width:100%;display:flex;align-items:center;gap:10px;font:inherit;margin-top:14px;color:var(--text)}
+.all19 kbd{font-size:10px;margin-left:auto;color:var(--muted)}
+.all19:hover,.dir19 a:hover{background:var(--v8-tint)}
+.terminal .dir19{background:var(--card);color:var(--text);width:min(680px,92vw);max-height:82dvh;padding:0;border-radius:16px;border:1px solid var(--border);margin:auto;box-shadow:0 20px 90px #0005;font-size:14px}
+.dir19::backdrop{background:#06071299;backdrop-filter:blur(4px)}
+.dir19>div{padding:0 22px 18px}
+.dir19 header{display:flex;gap:12px;position:sticky;top:0;background:var(--card);padding:18px 0;border-bottom:1px solid var(--border)}
+.dir19 header input{flex:1;min-width:0;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:16px}
+.dir19 header button{font-size:22px}
+.dir19 section{margin-top:15px}
+.dir19 section>b{display:block;color:var(--muted);font-size:12px;padding:0 9px 5px}
+.dir19 section>div{display:grid;grid-template-columns:repeat(4,1fr)}
+@media(min-width:761px){.compact .all19 kbd{display:none}}
+@media(max-width:600px){.dir19 section>div{grid-template-columns:1fr 1fr}}
+.studio .st-body.home15{width:min(1000px,92vw);gap:12px;padding-top:clamp(20px,5vh,64px)}
+.studio .home15 .ask19{order:-12;font-size:clamp(22px,3vw,31px);font-weight:600;margin:0 0 8px;letter-spacing:.02em}
+.studio .home15>form{order:-11;border:1px solid #9180df88;border-radius:17px;box-shadow:0 8px 26px #1612320d}
+.studio .home15>form textarea{height:85px;font-size:16px}
+.studio .home15>.st-ex{display:flex;order:-9;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.studio .home15>.st-ex button{padding:7px 14px;border-radius:20px;width:auto;min-height:0}
+.studio .home15>.st-ex button b{font-size:13px;font-weight:500;margin:0}
+.studio .home15>p[role=alert]{order:-10}
+.studio .home15>.st-meta{order:-8;font-size:12px}
+.studio .home15>.dash15{order:-7}
+.bar19{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.bar19 button:last-child{margin-left:auto}
+.lag19{color:var(--v8-warn)}
+.studio .d15-grid{align-items:start}
+@media(max-width:660px){.bar19 span{order:2;width:100%}.studio .home15>.st-ex button{padding:6px 9px}}
