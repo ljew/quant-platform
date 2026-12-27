@@ -39,6 +39,11 @@ def test_director(tmp_path,monkeypatch):
     assert r["calls"]==0 and not seen
     assert {"F1","C1","V1","V2","R1"}<=set(r["evidence"])
     assert any("同行业20日收益一致" in s for s in r["checks"])
+    for n in (5,60,120):
+        result=post(period=n).json()
+        assert f"return{n}" in result["evidence"]["R1"]["value"][0]
+        assert any(f"同行业{n}日收益一致" in s for s in result["checks"])
+    assert post(period=30).status_code==422
     assert post(notes="secret").status_code==422
     assert post(roles=["weak"]).status_code==422
     assert post(roles=["stock"],code=None).status_code==422

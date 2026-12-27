@@ -111,13 +111,13 @@ export default function DeskPage(){
   const picks=items.filter(r=>match.some(k=>[r.title,r.summary,r.symbols].join(" ").includes(k)));
   const sig=signal.data?.[0];
   const dates=[board?.asOf,pf.data?.ok?pf.data.as_of:null,sig?.date].filter((x):x is string=>!!x).map(formatDate);
-  const incomplete=dates.length<3||ranked.length<31||covered.length<31;
+  const incomplete=!fixed.data?.quality?.ok||dates.length<3||ranked.length<31||covered.length<31;
   const line=ranked.length?ranked[0].name+"领跑，"+ranked[ranked.length-1].name+"居末":"等待有效行业行情";
   return <div className={"qd-home "+hidden.map(i=>"v8-off-"+i).join(" ")}>
     <div className="qd-line"><h2>市场看板 <small>{day} · 每 15 分钟刷新</small></h2>
       <div className="qd-line"><a href="#datahealth">{incomplete?"检查数据覆盖":new Set(dates).size>1?"数据日期不一致":"行业、信号与组合日期一致"}</a><button onClick={()=>reload(x=>x+1)}>刷新总览</button><button aria-pressed={editing} onClick={()=>configure(!editing)}>自定义布局</button></div>
     </div>
-    <Health q={fixed.data?.quality} rows={fixed.data?.rows} error={fixed.error}/>
+    <Health refresh={()=>reload(x=>x+1)} q={fixed.data?.quality} rows={fixed.data?.rows} error={fixed.error}/>
     {editing&&<section className="v8-settings">{panels.map((p,i)=><label key={p}>
       <input type="checkbox" checked={!hidden.includes(i)} onChange={()=>layout(hidden.includes(i)?hidden.filter(n=>n!==i):[...hidden,i])}/>{p}</label>)}
       <button onClick={()=>layout([2,3,5])}>精简布局</button><button onClick={()=>layout([])}>显示全部</button><button onClick={()=>configure(false)}>完成</button></section>}

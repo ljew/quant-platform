@@ -88,3 +88,47 @@ def test_stop_missing_token(monkeypatch):
         monkeypatch.delenv(key,raising=False)
     with pytest.raises(g.Stop,match="凭据"):
         g.provider("sw_daily","close")
+
+
+def test_due28(db):
+    g.sync(db,stamp,source,True)
+    assert not g.due(g.status(db,stamp),stamp)
+    for t,expected in [(stamp.replace(hour=19),False),(stamp.replace(hour=20),True),
+                       (stamp+timedelta(days=1),True)]:
+        state=g.status(db,t)
+        assert state["latest"]=="20261224" and state["expected"]=="20261225"
+        assert g.due(state,t)==expected
+    state["last"]=(str(t),"网络异常",0)
+    assert not g.due(state,t+timedelta(minutes=20))
+
+
+def test_repair28(db,monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers.rotation import router
+    app=FastAPI()
+    app.include_router(router)
+    monkeypatch.setattr(g,"today",lambda:stamp)
+    monkeypatch.setattr(g,"provider",source)
+    monkeypatch.setattr(g.time,"sleep",lambda _:None)
+    client=TestClient(app,base_url="http://127.0.0.1:8000")
+    def post(action="preview",ticket="",origin="http://127.0.0.1:8000"):
+        return client.post("/rotation/repair28",headers={"Origin":origin},json=dict(action=action,ticket=ticket))
+    assert post(origin="http://example.com").status_code==403
+    assert post("apply").status_code==409
+    preview=post().json()
+    assert preview["count"]==62 and not g.status(db,stamp)["ok"]
+    def changed(*args,**kw):
+        data=source(*args,**kw)
+        if args[0]=="sw_daily":
+            data[0]["close"]=112
+        return data
+    monkeypatch.setattr(g,"provider",changed)
+    assert post("apply",preview["ticket"]).status_code==409
+    assert post().json()["count"]==62
+    monkeypatch.setattr(g,"provider",source)
+    ticket=post().json()["ticket"]
+    result=post("apply",ticket).json()
+    assert result["added"]==62 and result["after"]["ok"]
+    assert post("apply",ticket).status_code==409
+    assert post().json()["count"]==0

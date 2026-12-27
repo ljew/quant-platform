@@ -1,3 +1,4 @@
+import type {Tools23} from "./tools23"
 import {get,newsApi} from "../api/client"
 import {teams,type Role} from "./dispatch"
 import type {Answer} from "./AssistantPage"
@@ -5,10 +6,11 @@ import type {Flow} from "./workflowMath"
 import type {Run} from "./Studio"
 import {today} from "./memoryMath"
 
-export async function supplement(r:Role,f?:Flow):Promise<Answer>{
+export async function supplement(r:Role,f?:Flow,tools?:Tools23):Promise<Answer>{
+  const query=tools?.query??get
   if(r==="wire"){
     const hours=f?.hours??24
-    const result=await newsApi.feedItems({hours,limit:30})
+    const result=await (tools?.feedItems??newsApi.feedItems)({hours,limit:30})
     const list=result.items.filter(x=>x.published_at&&x.published_at.slice(0,10)<=today()).sort((a,b)=>b.published_at!.localeCompare(a.published_at!)).slice(0,8)
     return {title:"近期资讯 · "+list.length+" 条",detail:"按接口发布时间排序，仅作线索，需核对原文。未命中可能是覆盖不足。",
       source:"平台资讯库 · 请求近 "+hours+" 小时 · 最新 "+(list[0]?.published_at||"缺失"),
@@ -16,7 +18,7 @@ export async function supplement(r:Role,f?:Flow):Promise<Answer>{
       heading:["发布时间","来源","标题"],rows:list.map(x=>[x.published_at!,x.source_label||"—",x.title])}
   }
   const symbols=[["sh000001","上证指数"],["sz399001","深证成指"],["sz399006","创业板指"],["sh000300","沪深300"]].filter(x=>f?.index!=="沪深300"||x[0]==="sh000300")
-  const data=await get<{symbol:string;price:number|null;change_pct:number|null;updated_at:string|null}[]>("/market/quote?symbols="+symbols.map(x=>x[0]).join(","))
+  const data=await query<{symbol:string;price:number|null;change_pct:number|null;updated_at:string|null}[]>("/market/quote?symbols="+symbols.map(x=>x[0]).join(","))
   let valid=0
   const rows=symbols.map(([id,label])=>{
     const q=data.find(x=>x.symbol?.toLowerCase()===id)
