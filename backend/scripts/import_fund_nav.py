@@ -75,19 +75,28 @@ def main() -> None:
         con.commit()
 
     started, n, batch, pos = time.time(), 0, [], start
-    with open(CSV, encoding="utf-8", newline="") as f:
+    # 二进制逐行读 + 自算字节偏移。文本模式 csv.reader 迭代中途 f.tell() 会抛
+    # OSError("telling position disabled by next() call")：2026-12-25 一次补 4 天净值
+    # (>20000 行) 触发批提交时踩中，nav_import 自此每天失败、fund_nav_daily 停在 12-21。
+    with open(CSV, "rb") as f:
         if start:
-            f.seek(start)
-            if not full:
-                # 偏移必须落在行首。切在行中间时丢掉这段残片，
-                # 否则它以合法三元组的样子混进库（已踩过一次）。
-                f.seek(start - 1)
-                if f.read(1) != "\n":
-                    f.readline()
-        reader = csv.reader(f)
-        if full:
-            next(reader, None)              # 跳表头
-        for r in reader:
+            # 偏移必须落在行首。切在行中间时丢掉这段残片，
+            # 否则它以合法三元组的样子混进库（已踩过一次）。
+            f.seek(start - 1)
+            if f.read(1) != b"\n":
+                f.readline()
+                start = pos = f.tell()
+        first = full
+        for raw in f:
+            pos += len(raw)
+            if first:
+                first = False             # 全量模式跳表头
+                continue
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            r = next(csv.reader([line])) if '"' in line else line.rstrip("\r\n").split(",")
             if len(r) != 3 or not _CODE.match(r[0]) or not _DATE.match(r[1]):
                 continue
             try:
@@ -98,15 +107,12 @@ def main() -> None:
                 continue
             batch.append((r[0], r[1], v))
             if len(batch) >= BATCH:
-                # 先在提交前取位置：这批已读完，指针正落在下一行开头。
-                pos = f.tell()
                 con.executemany("INSERT OR REPLACE INTO fund_nav_daily VALUES (?,?,?)", batch)
                 n += len(batch)
                 batch = []
                 if full:
                     con.commit()
                     print(f"  {n:,} 行  {time.time()-started:.0f}s", flush=True)
-        pos = f.tell()
     if batch:
         con.executemany("INSERT OR REPLACE INTO fund_nav_daily VALUES (?,?,?)", batch)
         n += len(batch)

@@ -72,9 +72,10 @@ DOMAINS: list[dict] = [
      "via": ("step", "extract_stock_kline")},
     {"g": "行情", "key": "valuation", "name": "全市场估值", "table": "stock_valuation_daily",
      "col": "trade_date", "kind": _MARKET, "source": "tushare daily_basic",
-     "ready": "17:30", "plan": "19:30", "owner": "data_scheduler 估值补齐",
-     # 内存触发器，没有落库记录 → 用表里最新日期反推（见 _landed_from_table）
-     "via": ("sched", "data_scheduler")},
+     "ready": "17:15", "plan": "17:22", "owner": "新中心 daily_sync_legacy",
+     # 二期第六批：旧 data_scheduler 已停；新中心 17:15 拉标准估值 → 17:22 同步进旧 SQLite，
+     # 落库时刻直接读表的 updated_at（同步写入）。
+     "ts": "updated_at", "via": ("col", "updated_at")},
     {"g": "行情", "key": "attributes", "name": "股票属性/行业", "table": "stocks",
      "col": "updated_at", "kind": _DAILY, "source": "tushare stock_basic",
      "ready": "随时", "plan": "19:00", "owner": "ETL",
@@ -85,8 +86,9 @@ DOMAINS: list[dict] = [
      "ts": "updated_at", "via": ("sched", "quote_scheduler")},
     {"g": "行情", "key": "index_membership", "name": "指数成分(PIT)", "table": "index_membership",
      "col": "trade_date", "kind": _PERIOD, "source": "tushare index_weight（月级快照）",
-     "ready": "-", "plan": "19:30 巡检", "owner": "data_scheduler",
-     "via": ("sched", "data_scheduler")},
+     "ready": "-", "plan": "17:20（月度）", "owner": "新中心 daily_index_membership",
+     # 二期第六批起写入方迁新中心（旧 data_scheduler 已停）；PERIOD 不判落后，落库时刻取分区日期
+     "via": ("col", "trade_date")},
 
     # ── 资讯 ──
     {"g": "资讯", "key": "news_cls", "name": "财联社电报", "table": "news_feed",
@@ -111,12 +113,13 @@ DOMAINS: list[dict] = [
      "ready": "-", "plan": "19:00", "owner": "ETL",
      "via": ("step", "score_sentiment")},
     # 研报不是 nsi_scheduler（那个算的是「国家队介入强度指数」）。
-    # 真正的写入方是 data_scheduler._run_text_update()，19:00 后跟 ETL 一起跑，
-    # 每次拉近 2 天。所以按交易日判落后，不按自然日（否则周末必红）。
+    # 写入方：二期第五批起迁到新数据中心 daily_text_collect（18:10，容器内
+    # legacy_text_worker.py），旧 data_scheduler._run_text_update 兼容模式已跳过。
+    # 按交易日判落后，不按自然日（否则周末必红）。
     {"g": "资讯", "key": "report", "name": "券商研报", "table": "research_report",
      "col": "publish_date", "kind": _MARKET, "source": "tushare report_rc",
-     "ready": "19:00", "plan": "19:00", "owner": "data_scheduler 研报同步",
-     "ts": "created_at", "via": ("sched", "data_scheduler")},
+     "ready": "18:10", "plan": "18:10", "owner": "新中心 daily_text_collect",
+     "ts": "created_at", "via": ("col", "created_at")},
     {"g": "资讯", "key": "hot_brief", "name": "盘中简报", "table": "hot_brief",
      "col": "created_at", "kind": _LIVE, "source": "财联社+境外+DeepSeek+媒体腿",
      "ready": "-", "plan": "交易日 8 轮（7/9/10/11/13/14/16/21 时）", "owner": "hot_brief_scheduler",
@@ -163,35 +166,35 @@ DOMAINS: list[dict] = [
     # ── 基金（fund_research.db）──
     {"g": "基金", "key": "fund_nav", "name": "基金净值", "db": "fund", "table": "fund_nav_daily",
      "col": "nav_date", "kind": _MARKET, "source": "tushare / 天天基金（当晚陆续公布）",
-     "ready": "20:00~23:00（T+1 才全）", "plan": "21:00", "owner": "fund_scheduler",
+     "ready": "20:00~23:00（T+1 才全）", "plan": "21:00", "owner": "新中心守护 daemon",
      "via": ("fund", "nav")},
     {"g": "基金", "key": "fund_nav_import", "name": "净值入库", "db": "fund", "table": "fund_nav_daily",
      "col": "nav_date", "kind": _MARKET, "source": "本地 CSV → 库",
-     "ready": "-", "plan": "21:25", "owner": "fund_scheduler",
+     "ready": "-", "plan": "21:25", "owner": "新中心守护 daemon",
      "via": ("fund", "nav_import")},
     {"g": "基金", "key": "fund_holdings", "name": "基金持仓", "db": "fund", "table": "fund_hold_coverage",
      "col": "end_date", "kind": _PERIOD, "source": "tushare fund_portfolio（季报）",
-     "ready": "披露期", "plan": "20:10（仅披露窗口）", "owner": "fund_scheduler",
+     "ready": "披露期", "plan": "20:10（仅披露窗口）", "owner": "新中心守护 daemon",
      "via": ("fund", "holdings")},
     {"g": "基金", "key": "fund_csrc", "name": "监管行业配置", "db": "fund", "table": "fund_csrc_industry",
      "col": "end_date", "kind": _PERIOD, "source": "天天基金 HYPZ",
-     "ready": "披露期", "plan": "20:45（仅披露窗口）", "owner": "fund_scheduler",
+     "ready": "披露期", "plan": "20:45（仅披露窗口）", "owner": "新中心守护 daemon",
      "via": ("fund", "csrc")},
     {"g": "基金", "key": "fund_penetration", "name": "持仓穿透", "db": "fund", "table": "fund_industry_exposure",
      "col": "end_date", "kind": _PERIOD, "source": "内部计算",
-     "ready": "-", "plan": "22:00", "owner": "fund_scheduler",
+     "ready": "-", "plan": "22:00", "owner": "新中心守护 daemon",
      "via": ("fund", "penetration")},
     {"g": "基金", "key": "fund_nowcast", "name": "当日持仓截面", "db": "fund", "table": "fund_industry_nowcast",
      "col": "as_of_date", "kind": _DAILY, "source": "内部推算",
-     "ready": "-", "plan": "22:10", "owner": "fund_scheduler",
+     "ready": "-", "plan": "22:10", "owner": "新中心守护 daemon",
      "via": ("fund", "nowcast")},
     {"g": "基金", "key": "fund_style", "name": "风格截面", "db": "fund", "table": "fund_style_nowcast",
      "col": "as_of_date", "kind": _DAILY, "source": "内部计算",
-     "ready": "-", "plan": "22:35", "owner": "fund_scheduler",
+     "ready": "-", "plan": "22:35", "owner": "新中心守护 daemon",
      "via": ("fund", "style_nowcast")},
     {"g": "基金", "key": "fund_regression", "name": "净值回归校验", "db": "fund", "table": "fund_industry_regression",
      "col": "end_date", "kind": _PERIOD, "source": "内部约束 WLS",
-     "ready": "-", "plan": "22:40", "owner": "fund_scheduler",
+     "ready": "-", "plan": "22:40", "owner": "新中心守护 daemon",
      "via": ("fund", "regression")},
 ]
 
@@ -823,15 +826,21 @@ def compute_timeline(db, days: int = 1, use_cache: bool = True) -> dict:
     schedule = [
         {"at": "06:20", "label": "公众号采集（早）", "owner": "wechat_scheduler", "group": "资讯"},
         {"at": "08:30", "label": "券商研报 + ETF 份额", "owner": "nsi / etf_flow", "group": "资讯"},
+        {"at": "17:15", "label": "行情/估值/指数（新中心）", "owner": "新中心 daily_market", "group": "行情"},
+        {"at": "17:22", "label": "新湖 → 旧库同步", "owner": "新中心 daily_sync_legacy", "group": "行情"},
         {"at": "17:30", "label": "研究编排（8 步 DAG）", "owner": "orchestrator", "group": "派生"},
+        {"at": "18:10", "label": "文本采集 + 基金净值/基础信息", "owner": "新中心 daily_text_collect / daily_fund_sync", "group": "资讯"},
         {"at": "18:30", "label": "收盘快照", "owner": "quote_scheduler", "group": "行情"},
-        {"at": "19:00", "label": "ETL 管道（16 步）", "owner": "data_scheduler", "group": "行情"},
-        {"at": "19:30", "label": "估值补齐 + ETF 日线", "owner": "data_scheduler / etf_flow", "group": "行情"},
-        {"at": "21:00", "label": "基金净值采集", "owner": "fund_scheduler", "group": "基金"},
-        {"at": "21:25", "label": "净值入库", "owner": "fund_scheduler", "group": "基金"},
+        {"at": "19:00", "label": "数据管道兜底（编排未成功时）", "owner": "新中心 daily_legacy_fallback", "group": "行情"},
+        {"at": "19:30", "label": "ETF 日线", "owner": "etf_flow_scheduler", "group": "行情"},
+        {"at": "20:05", "label": "策略验证", "owner": "新中心 daily_strategy_verify", "group": "派生"},
+        {"at": "19:50/22:00", "label": "基金管道守护（拉起/保活容器内 daemon）", "owner": "新中心 daily_fund_daemon", "group": "基金"},
+        {"at": "21:00", "label": "基金净值采集", "owner": "容器内 daemon（新中心守护）", "group": "基金"},
+        {"at": "21:25", "label": "净值入库", "owner": "容器内 daemon（新中心守护）", "group": "基金"},
         {"at": "20:20", "label": "公众号采集（晚）", "owner": "wechat_scheduler", "group": "资讯"},
         {"at": "21:45", "label": "每日简报（LLM）", "owner": "hot_brief_scheduler", "group": "资讯"},
-        {"at": "22:00~23:30", "label": "基金穿透 / 风格 / 回归", "owner": "fund_scheduler", "group": "基金"},
+        {"at": "22:00~23:30", "label": "基金穿透 / 风格 / 回归", "owner": "新中心守护 daemon", "group": "基金"},
+        {"at": "23:50", "label": "基金管道日终核对", "owner": "新中心 daily_fund_verify", "group": "基金"},
     ]
 
     # —— 汇总 ——

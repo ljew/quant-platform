@@ -1,4 +1,5 @@
 """31 SW2021 industries. Read-only inspection, explicit incremental maintenance."""
+import hashlib
 import json
 import math
 import os
@@ -123,7 +124,19 @@ def obtain(end,fetch):
     return cal
 
 
-def sync(path,stamp,fetch=provider,apply=False):
+_busy = threading.Lock()
+
+
+def sync(path,stamp,fetch=None,apply=False,expected=None):
+    if not _busy.acquire(blocking=False):
+        raise Stop("已有行业核验或补缺任务，请稍后刷新总览")
+    try:
+        return _sync(path,stamp,fetch or provider,apply,expected)
+    finally:
+        _busy.release()
+
+
+def _sync(path,stamp,fetch,apply,expected):
     with closing(connect(path,apply)) as db:
         schema={r[1] for r in db.execute("pragma table_info(sw_industry_daily)")}
         if not {"trade_date","industry","ret","close"}<=schema:
@@ -168,9 +181,16 @@ def sync(path,stamp,fetch=provider,apply=False):
                                 raise Stop(name+" 已有值与来源冲突")
                     if not need<=got:
                         raise Stop(name+" 返回不完整，最早缺失 "+min(need-got))
+            payload=json.dumps([str(path.resolve()),calendar,sorted(rows)],sort_keys=True)
+            digest=hashlib.sha256(payload.encode()).hexdigest()
             if not apply:
-                return dict(mode="预检，未写库",count=len(rows),before=check)
+                return dict(mode="预检，未写库",count=len(rows),before=check,digest=digest)
+            if expected is not None and digest!=expected:
+                raise Stop("交易日历或待写数据已变化，请重新在线核验")
             db.execute("begin immediate")
+            current,remaining=inspect(db,stamp,calendar)
+            if remaining!=gaps or current["invalid"] or current["latest"]!=check["latest"]:
+                raise Stop("研究库在核验期间发生变化，请重新检查")
             db.execute("create table if not exists sw_calendar20(day text primary key,opened integer)")
             db.executemany("insert or replace into sw_calendar20 values(?,?)",calendar.items())
             db.execute("create table if not exists sw_source20(stamp text,industry text,trade_date text,ret real,close real,code text,source text)")
@@ -198,19 +218,32 @@ def flag():
     return research_db().with_name("sw20.enabled")
 
 
+def due(state,t):
+    # A midday sync only covers the prior close. Re-check actual coverage.
+    if state.get("ok") or state.get("error") or not state.get("latest"):
+        return False
+    if (18,30)<=(t.hour,t.minute)<(20,0):
+        return False
+    last=state.get("last")
+    if last and last[1]!="核验通过":
+        try:
+            if t-datetime.fromisoformat(last[0])<timedelta(hours=1):
+                return False
+        except (TypeError,ValueError):
+            pass
+    return True
+
+
 def nightly():
     from app.routers.rotation import research_db
     import logging
     while True:
         try:
             t=today()
-            if flag().exists() and t.hour>=20:
-                state=status(research_db(),t)
-                last=state.get("last")
-                if not last or last[0][:10]!=str(t.date()) or (last[1]!="核验通过" and last[0][:13]<str(t)[:13]):
-                    sync(research_db(),t,apply=True)
+            if flag().exists() and due(status(research_db(),t),t):
+                sync(research_db(),t,apply=True)
         except Exception as exc:
-            logging.getLogger(__name__).warning("SW20 %s",type(exc).__name__)
+            logging.getLogger(__name__).warning("SW28 %s",type(exc).__name__)
         time.sleep(600)
 
 

@@ -1,3 +1,4 @@
+import type {Tools23} from "./tools23"
 import {useState} from "react"
 import {get,post,newsApi} from "../api/client"
 import {localDate} from "../utils/date"
@@ -5,7 +6,7 @@ import {current,matches,type Sector} from "./cockpitMath"
 import {intent,stress,worsened,type Company} from "./askMath"
 import "./ask.css"
 type Value=number|null
-export type Answer={title:string;detail:string;source:string;heading?:string[];rows?:(string|number)[][];code?:string;topic?:string;links?:{text:string;url:string}[]}
+export type Answer={companySector?:string;comparison?:{day:string;name:string;stock:number;sector:number};sectorReturn?:number|null;day?:string;title:string;detail:string;source:string;heading?:string[];rows?:(string|number)[][];code?:string;topic?:string;links?:{text:string;url:string}[]}
 type Screen={day:string;period:string;coverage:number;benchmark:Value;rows:{name:string;n:number;pe:number;change:number}[]}
 type Equity={name:string;industry:string;asOf:string;end:string;pe:{value:Value;rank:Value};pb:{value:Value;rank:Value};perf:{days:number;stock:Value;sector:Value}[];facts:{end:string;published:string}[]}
 const prompts=["博瑞医药最近一季度的投资逻辑发生了什么变化？","我的持仓中哪些股票基本面走弱？","哪些行业估值低、盈利改善？","医药行业下跌 15%，组合损失多少？","今天有哪些持仓公告？","行业轮动排名前五是谁？"]
@@ -14,7 +15,8 @@ const pct=(x:Value|undefined)=>fmt(x,"%",100)
 const labels=["营收增速","净利增速","ROE"]
 const money=(n:number)=>n.toLocaleString("zh-CN",{maximumFractionDigits:2})
 const source="基本面历史快照 · 最新报告期与上年同期比较，变动单位为百分点。报告期不等于公告日。"
-export async function research(q:string,mode:string=intent(q),sector?:string,shock?:string):Promise<Answer>{
+export async function research(q:string,mode:string=intent(q),sector?:string,shock?:string,tools?:Tools23,period=20):Promise<Answer>{
+  const query=tools?.query??get
   const s=current
   const personal=["stress","weak","events"].includes(mode)
   if(personal&&!s)throw Error("请先在个人组合页导入持仓，点击「带摘要回首页」，然后回到投研助手。")
@@ -27,22 +29,24 @@ export async function research(q:string,mode:string=intent(q),sector?:string,sho
   if(personal&&!s?.codes.length)throw Error("摘要中没有直接持有的股票。基金和 ETF 底层股票不在本次筛查范围内。")
   if(mode==="events"&&s){
     const day=localDate()
-    const feed=await newsApi.feedItems({hours:48,limit:200})
+    const feed=await (tools?.feedItems??newsApi.feedItems)({hours:48,limit:200})
     const items=feed.items.filter(r=>r.published_at?.slice(0,10)===day&&matches(r.symbols,s.codes).length&&/公告/.test(r.source_label+r.title))
     return {title:prefix+"今日匹配 "+items.length+" 条公告线索",detail:"按发布日期和股票代码标签筛选，标题或来源含“公告”。没有命中也可能是资讯库未覆盖。",source:day+" · 平台近 48 小时最新 "+feed.items.length+" 条资讯，仅匹配直接持股，重要事项请核实公告原文。",links:items.map(r=>({text:matches(r.symbols,s.codes).join("、")+" · "+r.title,url:/^https?:\/\//i.test(r.url)?r.url:"#news"}))}
   }
   if(mode==="rotation"){
-    const b=await get<{asOf:string;rows:Sector[];quality?:{ok:boolean}}>("/rotation?period=20")
+    const b=await query<{asOf:string;rows:Sector[];quality?:{ok:boolean}}>("/rotation?period="+period)
     if(!b.quality?.ok)throw Error("申万日线未通过核验，暂停当前排名。请在今日总览查看数据检查。")
-    const rows=b.rows.filter(r=>r.rank!=null&&(r.rank<=5||r.name===sector))
-    return {title:sector?"20 日前五与重点行业 · "+sector:"20 日行业涨幅前五",detail:"同名次并列展示。变化为相对五个交易日前的排名升降，正数代表上升。",heading:["行业","排名","20 日涨幅","名次变化"],rows:rows.map(r=>[r.name,r.rank??"—",pct(r.returns[20]),r.delta??"—"]),source:"申万一级日线 · "+b.asOf+" · 有效 "+b.rows.filter(r=>r.rank!=null).length+" 个行业"}
+    const target=sector?b.rows.find(r=>r.name===sector&&r.rank!=null):undefined
+    if(sector&&!target)throw Error("未找到 "+sector+" 的有效排名，未替换为其他行业。")
+    const rows=target?[target,...b.rows.filter(r=>r!==target&&r.rank!=null&&r.rank<=5)]:b.rows.filter(r=>r.rank!=null&&r.rank<=5)
+    return {day:b.asOf,sectorReturn:target?.returns[period],title:target?target.name+" · "+period+" 日 "+pct(target.returns[period])+" · 第 "+target.rank+" 名":period+" 日行业涨幅前五",detail:"同名次并列展示。变化为相对五个交易日前的排名升降，正数代表上升。",heading:["行业","排名",period+" 日涨幅","名次变化"],rows:rows.map(r=>[r.name,r.rank??"—",pct(r.returns[period]),r.delta??"—"]),source:"申万一级日线 · "+b.asOf+" · 有效 "+b.rows.filter(r=>r.rank!=null).length+" 个行业"}
   }
   if(mode==="industry"){
-    const x=await get<Screen>("/assistant/industries")
+    const x=await query<Screen>("/assistant/industries")
     return {title:x.benchmark==null?"行业样本不足，暂不筛选":x.rows.length+" 个行业符合相对低估值及盈利增速改善条件",detail:"取可比公司最多的报告期。每行业至少 5 家正 PE 且有同期利润增速的公司，至少 10 个行业。行业 PE 中位数低于各行业中位数的中位数（"+fmt(x.benchmark)+"），且个股净利增速同比变化的中位数为正。",heading:["行业","公司数","PE TTM","改善 (百分点)"],rows:x.rows.map(r=>[r.name,r.n,fmt(r.pe),fmt(r.change)]),source:"估值 "+(x.day||"缺失")+" · 报告期 "+(x.period||"缺失")+" · 有效行业 "+x.coverage+" / 31。排除亏损样本可能导致偏差。"}
   }
   if(mode==="unknown")throw Error("暂不支持该问题。可询问下方六类研究问题，暂不提供价格预测或交易指令。")
-  const all=await get<Company[]>("/assistant/coverage")
+  const all=await query<Company[]>("/assistant/coverage")
   if(mode==="weak"&&s){
     const list=s.codes.map(c=>({code:c,r:all.find(x=>x.code===c)})).map(x=>({...x,flag:worsened(x.r?.pair??null)}))
     const flagged=list.filter(x=>x.flag)
@@ -50,10 +54,13 @@ export async function research(q:string,mode:string=intent(q),sector?:string,sho
   }
   const found=all.filter(x=>q.includes(x.code)||(x.name.length>=2&&q.includes(x.name)))
   if(found.length!==1)throw Error("请使用一只股票的六位代码或本地库中的完整名称。")
-  const r=found[0],p=r.pair,d=await get<Equity>("/equity/"+r.code),m=d.perf[1]
+  const r=found[0],p=r.pair,d=await query<Equity>("/equity/"+r.code),m=d.perf.find(v=>v.days===period)
   const topic=/估值/.test(q)?"估值":/趋势/.test(q)?"趋势":/盈利|利润|财报/.test(q)?"盈利":"综合"
-  return {title:d.name+" · "+r.code+"　"+(d.industry||"未映射行业"),code:r.code,topic,
-    detail:"PE "+fmt(d.pe.value)+"（分位 "+pct(d.pe.rank)+"），PB "+fmt(d.pb.value)+"（分位 "+pct(d.pb.rank)+"）。20 日涨跌 "+pct(m.stock)+"，行业 "+pct(m.sector)+"。"+(p?.previous?"可比报告期 "+p.end+" 与 "+p.previous+"。":"缺少同报告期对照。")+"最近原始财报 "+(d.facts[0]?.end||"缺失")+"，公告 "+(d.facts[0]?.published||"缺失")+"。若仅有年度快照，不能据此判断最新单季变化。",
+  const companySector=d.industry&&d.industry!=="其他"?d.industry:undefined
+  const comparison=companySector&&d.asOf&&m?.days===period&&m.stock!=null&&m.sector!=null?
+    {day:d.asOf,name:d.name,stock:m.stock,sector:m.sector}:undefined
+  return {companySector,comparison,title:d.name+" · "+r.code+"　"+(d.industry||"未映射行业"),code:r.code,topic,
+    detail:"PE "+fmt(d.pe.value)+"（分位 "+pct(d.pe.rank)+"），PB "+fmt(d.pb.value)+"（分位 "+pct(d.pb.rank)+"）。"+period+" 日涨跌 "+pct(m?.stock)+"，行业 "+pct(m?.sector)+"。"+(p?.previous?"可比报告期 "+p.end+" 与 "+p.previous+"。":"缺少同报告期对照。")+"最近原始财报 "+(d.facts[0]?.end||"缺失")+"，公告 "+(d.facts[0]?.published||"缺失")+"。若仅有年度快照，不能据此判断最新单季变化。",
     heading:["指标",p?.end||"本期","较上年同期 (百分点)"],rows:labels.map((k,i)=>[k,fmt(p?.values[i],"%"),fmt(p?.diff[i])]),source:"行情 "+(d.asOf||"缺失")+" · 估值 "+(d.end||"缺失")+" · "+source}
 }
 export default function AssistantPage(){

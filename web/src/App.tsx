@@ -304,7 +304,7 @@ export default function App() {
         <Directory sub={sub} tspUrl={tspUrl} close={()=>open(false)}/>
       </nav>
       <a href="#datahealth" title="数据健康" aria-label="数据健康" aria-current={sub==="datahealth"?"page":undefined} onClick={()=>open(false)}><i>◎</i><span>数据健康</span></a>
-      <button className="v8-mode" onClick={toggle} aria-label="切换主题">{mode==="dark"?"☼":"☾"} <span>{mode==="dark"?"浅色模式":"暗色模式"}　·　V20</span></button>
+      <button className="v8-mode" onClick={toggle} aria-label="切换主题">{mode==="dark"?"☼":"☾"} <span>{mode==="dark"?"浅色模式":"暗色模式"}　·　V28</span></button>
     </div>
     <main>
       <div className="v8-top">

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -192,12 +193,20 @@ def _check_threads() -> dict:
     公众号采集整整两天没跑，页面上看不出来。
     """
     alive = {t.name for t in threading.enumerate() if t.is_alive()}
-    dead = [n for n in _EXPECT_THREADS if n not in alive]
+    # 二期第六/七批：兼容模式下旧 data_scheduler（兜底/验证/文本/基金日更已迁新中心）
+    # 与 fund_scheduler 巡检线程均已停用（基金管道改容器内常驻 daemon，由新中心守护），
+    # 不再要求这两个线程存活；其余关键线程照旧检查。
+    compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
+    expect = tuple(
+        n for n in _EXPECT_THREADS
+        if not (compat and n in ("data-scheduler", "fund-scheduler"))
+    )
+    dead = [n for n in expect if n not in alive]
     if dead:
         status = "WARN" if len(dead) <= 2 else "FAIL"
         return _mk("调度线程", status, f"未启动：{', '.join(dead)}",
-                   f"{len(_EXPECT_THREADS)} 个关键线程在跑")
-    return _mk("调度线程", "OK", f"{len(_EXPECT_THREADS)} 个均在跑", "全部在跑")
+                   f"{len(expect)} 个关键线程在跑")
+    return _mk("调度线程", "OK", f"{len(expect)} 个均在跑", "全部在跑")
 
 
 def _expected_data_date() -> date | None:

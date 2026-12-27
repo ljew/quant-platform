@@ -198,11 +198,15 @@ def _data_status() -> dict:
     from app.core.data_scheduler import get_status
 
     st = get_status()
+    # 二期第六批：兼容模式下旧 data_scheduler 循环已停（迁移到新中心），状态由落盘
+    # 记录（pipeline_runs / research_runs，见 _disk_last）兜底；enabled 不置 False 免得显示「停用」。
+    compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
     return {
         "last": st.get("last_run_at"), "last_ok": st.get("last_success"),
-        "error": st.get("last_error"), "enabled": st.get("enabled"),
+        "error": st.get("last_error"), "enabled": True if compat else st.get("enabled"),
         "total": st.get("runs_total"), "schedule": st.get("next_run"),
-        "extra": {"catch_up": st.get("catch_up"), "run_at": st.get("run_hour")},
+        "extra": {"catch_up": st.get("catch_up"), "run_at": st.get("run_hour"),
+                  "owner": "新数据中心 daily_legacy_fallback 19:00" if compat else "data_scheduler"},
     }
 
 
@@ -210,11 +214,13 @@ def _verify_status() -> dict:
     from app.core.data_scheduler import get_status
 
     v = (get_status().get("verify") or {})
+    compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
     return {
         "last": v.get("last_run_at"), "last_ok": v.get("last_ok_at") or v.get("last_success"),
-        "error": v.get("last_error"), "enabled": v.get("enabled"),
+        "error": v.get("last_error"), "enabled": True if compat else v.get("enabled"),
         "total": v.get("runs_total"), "schedule": f"交易日 {v.get('run_hour', '20:05')}",
-        "extra": {"strategies": v.get("strategies")},
+        "extra": {"strategies": v.get("strategies"),
+                  "owner": "新数据中心 daily_strategy_verify 20:05" if compat else "data_scheduler"},
     }
 
 

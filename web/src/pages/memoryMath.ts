@@ -1,6 +1,6 @@
 import type {Sector} from "./cockpitMath"
 export type Result={state:string;count?:number;stock?:number;market?:number;start?:string;end?:string}
-export type Ticket={day:string;row:Sector;asOf:string;side:number;result?:Result;note?:string}
+export type Ticket={case21?:{tag:string;bull:string;bear:string;test:string;trend:string;style:string;summary?:string;counter?:string};day:string;row:Sector;asOf:string;side:number;result?:Result;note?:string}
 export const prefix="quant.obs12."
 export const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10)
 export const pct=(x:number)=> (100*x).toFixed(2)+"%"

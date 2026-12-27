@@ -281,15 +281,21 @@ def health_report(db=None) -> dict:
             pass
         apply_checks.append(_mk("模拟盘调度器", paper_alive, "存活" if paper_alive else "未运行", "存活"))
 
-        etl_enabled = False
-        try:
-            from app.core.data_scheduler import get_status
-            st = get_status()
-            etl_enabled = bool(st["enabled"])
-        except Exception:  # noqa: BLE001
-            pass
-        apply_checks.append(_mk("ETL 定时调度", etl_enabled,
-                                "已启用(17:00)" if etl_enabled else "未启用", "建议启用"))
+        if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+            # 二期第六批（2026-12-26）：旧 data_scheduler 已停用（兼容模式），数据管道由
+            # 17:30 编排器 + 新数据中心 daily_* 调度（含 19:00 兜底）驱动 → 不再要求本地启用。
+            apply_checks.append(_mk("ETL 定时调度", True,
+                                    "新数据中心托管（旧 data_scheduler 已停）", "由新中心调度"))
+        else:
+            etl_enabled = False
+            try:
+                from app.core.data_scheduler import get_status
+                st = get_status()
+                etl_enabled = bool(st["enabled"])
+            except Exception:  # noqa: BLE001
+                pass
+            apply_checks.append(_mk("ETL 定时调度", etl_enabled,
+                                    "已启用(17:00)" if etl_enabled else "未启用", "建议启用"))
 
         # ========== 打分 ==========
         def score_of(checks) -> int:

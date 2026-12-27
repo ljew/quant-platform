@@ -140,13 +140,15 @@ def returns(values):
 
 
 @router.get("/observation")
-def observation(industry: str, locked: date, db: Session = Depends(get_db)):
+def observation(industry: str, locked: date, db: Session = Depends(get_db), strict: bool = False):
     """Evaluate only the first 21 close-to-close intervals after registration."""
     from datetime import datetime, timezone, timedelta
     from fastapi import HTTPException
     today = datetime.now(timezone(timedelta(hours=8))).date()
     if industry not in SW_L1 or locked > today:
         raise HTTPException(422, "行业或登记日无效")
+    if strict:
+        return verified_window(db,industry,locked,today)
     m = IndexKlineDaily
     dates = db.scalars(select(m.trade_date).where(
         m.symbol == "sh000300", m.trade_date > locked, m.trade_date < today
@@ -163,3 +165,38 @@ def observation(industry: str, locked: date, db: Session = Depends(get_db)):
     return dict(state="已到期", start=dates[0], end=dates[-1],
                 stock=math.prod(1+x for x in series)-1,
                 market=math.prod(1+x for x in market)-1)
+
+def verified_window(db, industry, locked, today):
+    """V21 uses the first 22 official sessions, never the first 22 available quotes."""
+    from contextlib import closing
+    from datetime import timedelta
+    from app.sw_guard import connect, key, Stop
+    if locked >= today-timedelta(days=1):
+        return dict(state="观察中",count=0)
+    days=[]
+    try:
+        with closing(connect(research_db())) as conn:
+            conn.execute("begin")
+            cal=dict(conn.execute("select day,opened from sw_calendar20 where day>? and day<? order by day limit 100",
+                                  (key(locked),key(today))))
+            d=locked+timedelta(days=1)
+            while d<today and len(days)<22:
+                if len(cal)==0 or cal.get(key(d)) not in (0,1):
+                    return dict(state="日历待核验",count=max(len(days)-1,0))
+                if cal[key(d)]:
+                    days.append(d)
+                d+=timedelta(days=1)
+            if len(days)<22:
+                return dict(state="观察中",count=max(len(days)-1,0))
+            values=conn.execute("select trade_date,close from sw_industry_daily where industry=? and trade_date between ? and ? order by trade_date",
+                                (industry,key(days[0]),key(days[-1]))).fetchall()
+    except (sqlite3.Error,Stop):
+        return dict(state="研究库或日历待核验")
+    m=IndexKlineDaily
+    quotes=db.execute(select(m.trade_date,m.close).where(m.symbol=="sh000300",
+        m.trade_date.between(days[0],days[-1])).order_by(m.trade_date)).all()
+    if ([d for d,_ in values]!=[key(d) for d in days] or [d for d,_ in quotes]!=days
+            or any(not isinstance(v,(int,float)) or not valid(v) for _,v in values+quotes)):
+        return dict(state="缺行情",start=days[0],end=days[-1])
+    return dict(state="已到期",start=days[0],end=days[-1],count=21,
+                stock=values[-1][1]/values[0][1]-1,market=quotes[-1][1]/quotes[0][1]-1)

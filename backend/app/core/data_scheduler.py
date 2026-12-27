@@ -307,6 +307,12 @@ def _run_text_update() -> None:
     走子进程 + 硬超时 —— 它要发几百次 HTTP，万一东财限速卡住，绝不能拖住
     调度线程（那会让第二天的 19:00 也错过）。
     """
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第五批（2026-12-26）：四步（研报/政策/文档库增量/公告正文回补）已迁到
+        # 新数据中心 daily_text_collect（18:10，容器内 legacy_text_worker.py）；
+        # 旧调度不再重复采集（新中心负责失败可见与补跑）。
+        logger.info("文本采集已由新数据中心 daily_text_collect 接管，旧调度跳过")
+        return
     from app.database import SessionLocal
     from app.services.research_report import sync as sync_report
 
@@ -383,6 +389,11 @@ def _run_fund_update() -> None:
     单独成一个轻量任务，不塞进 datahub 管道 —— 那条链路已经有 12 步、
     任何一步卡住都会拖垮整轮；基金数据即使失败也不该影响股票日线。
     """
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第五批（2026-12-26）：迁移到新数据中心 daily_fund_sync（18:10，容器内
+        # legacy_fund_worker.py）。旧调度不再直连 tushare fund_nav/fund_basic/fund_manager。
+        logger.info("基金日更已由新数据中心 daily_fund_sync 接管，旧调度跳过")
+        return
     from app.database import SessionLocal
     from app.services.fund_data import sync_basic, sync_manager, sync_nav
 
@@ -905,6 +916,16 @@ def start_data_scheduler(enabled: bool | None = None) -> threading.Thread:
         return _sched_thread
     if enabled is None:
         enabled = os.getenv("QUANT_DATA_SCHEDULE", "0") == "1"
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第六批（2026-12-26）：旧 data_scheduler 的最后两个分支也已迁到新数据中心 ——
+        # 19:00 数据管道兜底 → daily_legacy_fallback；20:05 策略验证 → daily_strategy_verify。
+        # 旧循环整体停用（不再跑 ETL/验证/巡检/心跳）；启动时仍清一次上次进程遗留的僵尸 run。
+        _mark_zombie_runs_failed()
+        _status["enabled"] = False
+        _status["next_run"] = ("已迁新数据中心：daily_legacy_fallback 19:00 / "
+                               "daily_strategy_verify 20:05")
+        logger.info("旧 data_scheduler 已停用（二期第六批：数据管道兜底与策略验证由新数据中心接管）")
+        return None
     # 启动时先清理上次遗留的 RUNNING 僵尸。
     # 原逻辑只在「下次 ETL 超时」的异常分支里清，成功路径不清 →
     # 一旦某次管道卡死、之后每次都成功，那条 RUNNING 会永远挂着，监控一直误判。

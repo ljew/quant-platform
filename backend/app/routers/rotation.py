@@ -1,4 +1,4 @@
-"""Read-only SW2021 dashboard. No ingestion, account or execution side effects."""
+"""SW2021 dashboard and explicit local repair of missing industry closes."""
 from __future__ import annotations
 
 import json
@@ -123,3 +123,49 @@ def archive():
 def health20():
     from app import sw_guard
     return sw_guard.status(research_db())
+
+
+from fastapi import Request
+from pydantic import BaseModel, ConfigDict
+from typing import Literal
+from time import monotonic
+import secrets
+from threading import Lock
+
+
+class Repair28(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    action: Literal["preview","apply"]
+    ticket: str = ""
+
+
+_pending = {}
+_ticket_lock = Lock()
+
+
+@router.post("/repair28")
+def repair28(body: Repair28, request: Request):
+    from app import sw_guard as g
+    host=request.headers.get("host","")
+    if (request.url.hostname not in ("localhost","127.0.0.1","::1")
+            or request.headers.get("origin")!=f"{request.url.scheme}://{host}"
+            or request.headers.get("content-type","").split(";")[0]!="application/json"):
+        raise HTTPException(403,"请在 Quant 所在电脑用 http://127.0.0.1:8000 打开今日总览")
+    path=research_db()
+    try:
+        if body.action=="preview":
+            report=g.sync(path,g.today())
+            with _ticket_lock:
+                _pending.clear()
+                ticket=secrets.token_urlsafe(24)
+                _pending[ticket]=(monotonic()+600,report.pop("digest"))
+            return dict(report,ticket=ticket)
+        with _ticket_lock:
+            preview=_pending.pop(body.ticket,None)
+        if not preview or preview[0]<monotonic():
+            raise HTTPException(409,"预检已过期或已使用，请重新在线核验")
+        return g.sync(path,g.today(),apply=True,expected=preview[1])
+    except g.Stop as exc:
+        raise HTTPException(409,str(exc)) from None
+    except (sqlite3.Error,OSError):
+        raise HTTPException(503,"请检查研究库挂载、可用空间与读写权限") from None

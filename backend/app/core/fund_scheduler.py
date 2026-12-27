@@ -73,6 +73,12 @@ logger = logging.getLogger("fund_scheduler")
 DB_PATH = Path(os.getenv("QUANT_FUND_DB", "/data/fund_research.db"))
 SCRIPTS = Path(os.getenv("QUANT_SCRIPTS_DIR", "/app/scripts"))
 
+# 二期第七批：巡检线程从旧 FastAPI 进程剥离，改由新中心守护的容器内常驻 daemon 执行
+# （legacy_fund_daemon.py 复用本模块 tick）。daemon 与旧 FastAPI 手动应急入口同容器，
+# 通过 /tmp 下两个文件共享运行态：runtime（daemon 存活/最近巡检）与 paused（暂停巡检）。
+RUNTIME_FILE = Path(os.getenv("QUANT_FUND_RUNTIME_FILE", "/tmp/quant_fund_runtime.json"))
+PAUSE_FLAG = Path(os.getenv("QUANT_FUND_PAUSE_FLAG", "/tmp/quant_fund_pipeline.paused"))
+
 _CHECK_INTERVAL = 120          # 2 分钟扫一次
 _STARTUP_GRACE = 180           # 启动宽限：避免容器重启瞬间把所有环节一起拉起来
 _DETAIL_LINES = 40             # 落库保留的脚本输出行数
@@ -398,6 +404,17 @@ def _claim(stage: str, trigger: str) -> bool:
     d = _today()
     con = _conn()
     try:
+        # 跨进程保护（二期第七批）：daemon 在跑、旧 FastAPI 手动「运行」也可能触发同一
+        # 环节。进程内 _running 拦不住 → 抢锁前先看库里今日 running 是否还活着（心跳/
+        # 进程都在），活着就拒绝，避免两份脚本同时写同一个 fund_research.db。
+        prev = con.execute(
+            "SELECT status,pid,heartbeat_at,started_at FROM fund_pipeline_runs "
+            "WHERE stage=? AND run_date=?", (stage, d)).fetchone()
+        if prev and prev[0] == "running" and not _run_is_dead(
+                {"status": prev[0], "pid": prev[1], "heartbeat_at": prev[2],
+                 "started_at": prev[3]}):
+            _release(stage)
+            return False
         cur = con.execute(
             "INSERT INTO fund_pipeline_runs(stage,run_date,status,trigger,started_at,"
             "attempts,pid,heartbeat_at) VALUES (?,?,'running',?,?,1,NULL,?) "
@@ -820,6 +837,12 @@ def reset_stage(key: str, reason: str = "人工重置") -> dict:
         if key in _running:
             return {"ok": False,
                     "error": "该环节本进程内仍在运行，不能重置（等它结束或等超时）"}
+    # 跨进程（二期第七批）：daemon 里真在跑的环节同样拒绝重置 —— 只改 DB 状态的话
+    # daemon 的子进程跑完还会把 ok 写回来，期间别的入口还能再跑一份。
+    prev = _today_run(key)
+    if prev and prev.get("status") == "running" and not _run_is_dead(prev):
+        return {"ok": False,
+                "error": f"该环节仍在运行（pid={prev.get('pid')} 心跳 {prev.get('heartbeat_at')}），不能重置"}
     d = _today()
     con = _conn()
     try:
@@ -1100,7 +1123,7 @@ def _loop() -> None:
         try:
             with _lock:
                 _status["last_tick"] = _now()
-            if _paused:
+            if _is_paused():
                 with _lock:
                     _status["current"] = None
             else:
@@ -1114,6 +1137,11 @@ def _loop() -> None:
         time.sleep(_CHECK_INTERVAL)
 
 
+def _is_paused() -> bool:
+    """暂停标志：内存 + 文件（daemon 与旧 FastAPI 应急接口跨进程共享）。"""
+    return _paused or PAUSE_FLAG.exists()
+
+
 def set_paused(paused: bool) -> dict:
     """暂停/恢复自动巡检。
 
@@ -1123,11 +1151,49 @@ def set_paused(paused: bool) -> dict:
     """
     global _paused
     _paused = bool(paused)
+    try:
+        if _paused:
+            PAUSE_FLAG.write_text(_now())
+        elif PAUSE_FLAG.exists():
+            PAUSE_FLAG.unlink()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("写暂停标志失败：%r", e)
     logger.warning("基金管道巡检已%s", "暂停" if _paused else "恢复")
     return {"ok": True, "paused": _paused}
 
 
 # ------------------------------------------------------------------ 对外
+def _read_runtime() -> dict:
+    """容器内 daemon 写的运行态（/tmp/quant_fund_runtime.json）。"""
+    try:
+        return json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _daemon_alive(rt: dict | None = None) -> bool:
+    """daemon 存活判定：pid 在 + /proc cmdline 确实是 legacy_fund_daemon.py
+    （容器重启后 /tmp runtime 文件还在，旧 pid 可能被 uvicorn 等复用，光 kill(pid,0) 会误判）。"""
+    rt = rt if rt is not None else _read_runtime()
+    pid = rt.get("pid")
+    if not pid:
+        return False
+    try:
+        cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return False
+    return "legacy_fund_daemon.py" in cmd
+
+
+def _stage_running(key: str, run: dict | None) -> bool:
+    """本进程线程在跑，或（跨进程）库里今日 running 记录仍活着（心跳/进程在）。"""
+    if key in _running:
+        return True
+    if run and run.get("status") == "running":
+        return not _run_is_dead(run)
+    return False
+
+
 def get_status() -> dict:
     """给监控页用：每个环节的定义 + 今天状态 + 历史累计 + 库内数据新鲜度。"""
     states = _load_states()
@@ -1155,13 +1221,24 @@ def get_status() -> dict:
             "last_error": s.get("last_error"),
             "runs_total": s.get("runs_total", 0),
             "fails_total": s.get("fails_total", 0),
-            "running": st["key"] in _running,
+            "running": _stage_running(st["key"], run),
         })
     with _lock:
         base = dict(_status)
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第七批：巡检线程已迁出（容器内常驻 daemon 复用本模块 tick），从 runtime
+        # 文件还原「是否在跑 / 何时启动 / 最近一轮巡检」给监控页与任务中心。
+        rt = _read_runtime()
+        alive = _daemon_alive(rt)
+        base.update({
+            "enabled": alive,
+            "started_at": rt.get("started_at") if alive else None,
+            "last_tick": rt.get("last_tick") if alive else None,
+            "current": None,
+        })
     base.update({
         "stages": out,
-        "paused": _paused,
+        "paused": _is_paused(),
         "in_disclosure_window": _in_disclosure_window(),
         "is_trading_day": _is_trading_day(),
         "data": _data_freshness(),
@@ -1232,6 +1309,14 @@ def start_fund_scheduler(enabled: bool = True) -> None:
     global _thread, _boot_at
     init_db()
     _boot_at = time.time()
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第七批：基金管道巡检迁出旧 FastAPI 进程 —— 新中心 daily_fund_daemon
+        # （19:50/22:00）用 --step ensure 拉起并保活容器内常驻 legacy_fund_daemon.py
+        # （复用本模块 tick/STAGES/告警）；daily_fund_verify（23:50）核对当日环节。
+        # 旧页面手动「运行/重置/暂停」仍通过本模块操作同一状态库（跨进程锁见 _claim）。
+        logger.info("旧基金调度器线程已停用（QUANT_DUCKDB_COMPAT=1）：由新中心 daily_fund_daemon 守护容器内 daemon")
+        _status["enabled"] = False
+        return
     atexit.register(_mark_running_interrupted_on_exit)
     # 先把上一辈子遗留的跨天 running 清掉，再开始巡检：
     # 否则下游环节会因为「上游没有 ok 记录」而一整天不跑。

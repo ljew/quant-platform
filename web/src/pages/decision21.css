@@ -1,0 +1,17 @@
+.studio .home15>.morning{order:-7;border:1px solid var(--border);padding:18px;border-radius:15px;background:linear-gradient(128deg,#8775df0b,transparent 60%),var(--card)}
+.studio .morning .d21-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.d21-metrics>div{display:grid;gap:5px;padding:13px;background:var(--bg);border-radius:10px}
+.d21-metrics strong{font-size:17px}
+.studio .morning .d21-case{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0;line-height:1.65}
+.d21-case>div{background:var(--bg);border-left:3px solid var(--v8-blue);padding:10px 14px;border-radius:6px;font-size:13px}
+.d21-case>div+div{border-color:var(--v8-warn)}
+.d21-case b{display:block;margin-bottom:3px}
+.d21-track{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
+.d21-track small{flex:1;min-width:140px}
+.studio .morning .d21-main{background:#6050c9;color:white;border-color:#6050c9}
+.studio .morning .mb-grid button{height:auto;min-width:0;white-space:normal}
+.studio .morning .mb-grid strong{font-size:14px}
+.studio .morning .mb-grid small{display:block;margin:5px 0}
+.studio .morning .mb-tabs{flex-wrap:wrap}
+.studio .morning .d21-sub{font-size:13px;line-height:1.7}
+@media(max-width:620px){.studio .home15>.morning{padding:12px}.studio .morning .d21-case{grid-template-columns:1fr}.studio .morning .d21-metrics{gap:4px}.d21-metrics>div{padding:8px 5px}.d21-metrics strong{font-size:13px}.d21-metrics small{font-size:11px}.studio .morning .mb-grid{grid-template-columns:1fr 1fr}}
