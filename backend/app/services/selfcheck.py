@@ -193,13 +193,40 @@ def _check_threads() -> dict:
     公众号采集整整两天没跑，页面上看不出来。
     """
     alive = {t.name for t in threading.enumerate() if t.is_alive()}
-    # 二期第六/七批：兼容模式下旧 data_scheduler（兜底/验证/文本/基金日更已迁新中心）
-    # 与 fund_scheduler 巡检线程均已停用（基金管道改容器内常驻 daemon，由新中心守护），
-    # 不再要求这两个线程存活；其余关键线程照旧检查。
+    # 二期第十一批：兼容模式下旧 API 进程不再有任何调度线程（数据类已迁新中心，
+    # 业务层 9 个线程迁到容器 legacy_biz_daemon，由新中心 daily_biz_daemon 守护）。
+    # 自检改为核对 daemon 存活 + 9 个业务线程齐全（runtime 文件由 daemon 每 10s 写）。
     compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
+    if compat:
+        from app.core import biz_runtime
+
+        # 兼容模式铁律：旧 API 进程只提供 HTTP，不应再有任何旧调度线程残留
+        leaked = sorted(n for n in alive if n in (
+            "data-scheduler", "wechat-scheduler", "news-feed", "foreign-news",
+            "hot-brief", "fund-scheduler", "paper-scheduler", "auto-research",
+            "watchdog", "sw20", "desk-18"))
+        if leaked:
+            return _mk("调度线程", "FAIL",
+                       f"旧 API 进程不应再起调度线程：{', '.join(leaked)}",
+                       "旧 API 仅提供 HTTP，调度全在新中心/容器 daemon")
+        rt = biz_runtime.read()
+        if not biz_runtime.daemon_alive(rt):
+            return _mk("调度线程", "FAIL",
+                       f"legacy_biz_daemon 未存活（pid={rt.get('pid')}，心跳 {rt.get('heartbeat_at')}）",
+                       "legacy_biz_daemon 存活且 9 个业务线程齐全")
+        have = biz_runtime.thread_names(rt)
+        missing = [n for n in biz_runtime.EXPECT_THREADS if n not in have]
+        if missing:
+            status = "WARN" if len(missing) <= 2 else "FAIL"
+            return _mk("调度线程", status,
+                       f"daemon pid={rt.get('pid')} 缺线程：{', '.join(missing)}",
+                       f"{len(biz_runtime.EXPECT_THREADS)} 个业务线程齐全")
+        return _mk("调度线程", "OK",
+                   f"legacy_biz_daemon pid={rt.get('pid')} · {len(biz_runtime.EXPECT_THREADS)} 个业务线程均在跑",
+                   "daemon 存活且线程齐全")
     expect = tuple(
         n for n in _EXPECT_THREADS
-        if not (compat and n in ("data-scheduler", "fund-scheduler"))
+        if n not in ("data-scheduler", "fund-scheduler")
     )
     dead = [n for n in expect if n not in alive]
     if dead:

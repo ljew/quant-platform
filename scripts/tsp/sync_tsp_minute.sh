@@ -6,7 +6,8 @@
 set -uo pipefail
 
 TSP="http://127.0.0.1:3018"
-WORK="/Users/happyljew/WorkBuddy/2026-12-02-21-40-24"
+WORK="/Users/happyljew/quant-platform/data/state"
+BRIDGE_PY="/Users/happyljew/quant-platform/scripts/tsp/tushare_bridge.py"
 LOG="$WORK/tsp_minute_sync.log"
 COOKIE="/tmp/tsp_minute_cookie.txt"
 DAYS=1
@@ -63,7 +64,7 @@ trap 'rm -f "$LOCK" "$COOKIE"' EXIT
 # 1. 桥接服务活着吗
 if ! curl -s --noproxy '*' --max-time 5 http://127.0.0.1:3099/health | grep -q '"ok": *true'; then
   log "Tushare 桥接(3099) 未运行，尝试拉起"
-  (cd "$WORK" && BRIDGE_PORT=3099 nohup /usr/bin/python3 tushare_bridge.py >> tushare_bridge.log 2>&1 &)
+  (cd "$WORK" && env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy BRIDGE_PORT=3099 nohup /usr/bin/python3 "$BRIDGE_PY" >> "$WORK/tsp_bridge.log" 2>&1 &)
   sleep 2
   curl -s --noproxy '*' --max-time 5 http://127.0.0.1:3099/health | grep -q '"ok": *true' || { log "桥接拉起失败"; write_state failed "" "bridge not running"; exit 1; }
 fi
@@ -99,7 +100,7 @@ for i in $(seq 1 540); do
 import json,sys
 try:
     d=json.load(sys.stdin)
-    print(d.get('status',''), d.get('progress',''), (d.get('message') or '').replace('\n',' '))
+    print(d.get('status',''), d.get('progress',''), (d.get('message') or d.get('error') or '').replace('\n',' '))
 except Exception: print('', '', '')
 " 2>/dev/null)
   STATUS=$(echo "$J" | awk '{print $1}')

@@ -30,6 +30,7 @@ const NewsHubPage = lazy(() => import("./pages/NewsHubPage"));
 const MarketHubPage = lazy(() => import("./pages/MarketHubPage"));
 const AgentPortalPage = lazy(() => import("./pages/AgentPortalPage"));
 const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
+const DataCenterPage = lazy(() => import("./pages/DataCenterPage"));
 
 /**
  * 重构 v2.1：13 个二级 Tab → 9 个（2026-10-08 精简）。
@@ -38,7 +39,7 @@ const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
  * 研究卡管上岗）。旧 quant-nav tab 名自动映射到新位置。
  */
 
-type HubKey = "today" | "research" | "track" | "data" | "agent";
+type HubKey = "today" | "research" | "track" | "data" | "lake" | "agent";
 
 const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; label: string }[] }[] = [
   { key: "today", label: "投研工作台", icon: "☀", tabs: [
@@ -87,6 +88,12 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
     // 而且它是「8 步 DAG（data→…→publish）」，跟数据管道那条 ETL 是两套东西。
     // 删掉会真丢功能，所以留着，位置降到最后一个。
     { key: "auto", label: "自动研究" },
+  ] },
+  // 新数据中心（2026-12-27）：~/quant-data 新中心（宿主 :8100）走同域 /datacenter/ 反代嵌进来，
+  // 一个入口进「问数 / 总览」等全部新中心页面；上方旧「数据中心」hub 的历史页面保留。
+  { key: "lake", label: "新数据中心", icon: "◈", tabs: [
+    { key: "ask", label: "问数" },
+    { key: "dc", label: "总览" },
   ] },
   // 智能体：不是第 5 个工作台，是「谁干活」那一层（设计文档 05 节）。
   // 单 tab，用同域反代把 dsh 嵌进来 —— 补上「两个平台一个入口」的最后一块。
@@ -176,6 +183,8 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
     case "monitor": return <MonitorPage />;
     case "jobs": return <JobCenterPage />;
     case "auto": return <AutoResearchHubPage />;
+    case "ask": return <DataCenterPage page="ask" />;
+    case "dc": return <DataCenterPage page="overview" />;
     case "agent": return <AgentPortalPage cardId={id} />;
     case "approvals": return <ApprovalsPage />;
     default: return null;
@@ -184,7 +193,7 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
 
 /** 应用骨架：左侧 4 入口导航 + 枢纽页（二级 Tab）。 */
 const primary = [
-  ["desk","今日总览","▦"],["market","市场行情","⌁"],["rotation","行业轮动","◈"],
+  ["ask","问数","✦"],["desk","今日总览","▦"],["market","市场行情","⌁"],["rotation","行业轮动","◈"],
   ["equity","个股研究","⌕"],["personal","个人组合","◫"],["cards","策略库","▤"]
 ]
 function Directory({sub,tspUrl,close}:{sub:string;tspUrl:string;close:()=>void}){

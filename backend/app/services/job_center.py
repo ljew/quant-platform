@@ -225,19 +225,31 @@ def _verify_status() -> dict:
 
 
 def _plain_status(module: str, **kw: Any) -> Callable[[], dict]:
-    """通用状态读取：从 <module>.get_status() 取标准字段。"""
+    """通用状态读取：从 <module>.get_status() 取标准字段。
+
+    compat_owner：二期第十批 —— 兼容模式下这些旧调度线程已停用（职责归新中心 job），
+    状态仍按磁盘兜底展示，但 enabled 不置 False、extra.owner 标明新中心接管方，
+    避免任务中心整片显示「停用」。
+    """
+    compat_owner = kw.get("compat_owner")
+
     def _get() -> dict:
         import importlib
 
         st = importlib.import_module(module).get_status()
+        extra = {k: st[k] for k in kw.get("extra_keys", ()) if k in st}
+        enabled = st.get("enabled")
+        if compat_owner and os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+            enabled = True
+            extra["owner"] = compat_owner
         return {
             "last": _pick(st, "last_run_at", "last_update", "last_sample", "last_check"),
             "last_ok": _pick(st, "last_success"),
             "error": _pick(st, "last_error"),
-            "enabled": st.get("enabled"),
-            "total": st.get("runs_total", st.get("samples_total")),
+            "enabled": enabled,
+            "total": _pick(st, "runs_total", "samples_total"),
             "schedule": kw.get("schedule") or _pick(st, "next_slot", "next_run", "run_at"),
-            "extra": {k: st[k] for k in kw.get("extra_keys", ()) if k in st},
+            "extra": extra,
         }
     return _get
 
@@ -273,6 +285,9 @@ def _orchestrator_status() -> dict:
     from app.services import orchestrator
 
     st = orchestrator.scheduler_state()
+    extra = {k: st[k] for k in ("running", "last_status", "last_run_date") if k in st}
+    if st.get("owner"):
+        extra["owner"] = st["owner"]
     return {
         "last": _pick(st, "last_run_at", "last_run"),
         "last_ok": st.get("last_success"),
@@ -280,7 +295,7 @@ def _orchestrator_status() -> dict:
         "enabled": True,
         "total": st.get("runs_total"),
         "schedule": "交易日 17:30",
-        "extra": {k: st[k] for k in ("running", "last_status", "last_run_date") if k in st},
+        "extra": extra,
     }
 
 
@@ -311,6 +326,9 @@ def _auto_status(job: str) -> Callable[[], dict]:
                             "error": r.error, "total": None}
         except Exception:  # noqa: BLE001
             last = {}
+        extra: dict = {}
+        if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+            extra["owner"] = "容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"
         return {
             "last": last.get("last") if last else None,
             "last_ok": last.get("last_ok") if last else None,
@@ -318,7 +336,7 @@ def _auto_status(job: str) -> Callable[[], dict]:
             "enabled": _mining_enabled(cfg) if job == "mining" else cfg.get(f"{job}_enabled"),
             "total": None,
             "schedule": st.get(f"{job}_next"),
-            "extra": {},
+            "extra": extra,
         }
     return _get
 
@@ -348,7 +366,8 @@ def _auto_trigger(job: str) -> Callable[[], int]:
 
 def _digest_status() -> dict:
     st = _plain_status("app.core.hot_brief_scheduler", schedule="交易日 21:45",
-                       extra_keys=("next_slot", "done_today"))()
+                       extra_keys=("next_slot", "done_today"),
+                       compat_owner="容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）")()
     return st
 
 
@@ -356,11 +375,14 @@ def _watchdog_status() -> dict:
     from app.services import watchdog
 
     st = watchdog.status()
+    extra = {"last_status": st.get("last_status"), "last_heal": st.get("last_heal")}
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        extra["owner"] = "容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"
     return {
         "last": st.get("last_check"), "last_ok": st.get("last_check"),
         "error": st.get("last_error"), "enabled": True,
         "total": st.get("runs"), "schedule": "每 600 秒",
-        "extra": {"last_status": st.get("last_status"), "last_heal": st.get("last_heal")},
+        "extra": extra,
     }
 
 
@@ -463,27 +485,32 @@ def _build_jobs() -> dict[str, JobDef]:
                "子进程 + 内存上限", []),
         JobDef("valuation", "全市场估值快照", "数据管道", "19:30 后补齐",
                "stock_valuation_daily + market_valuation_daily，幂等",
-               _plain_status("app.core.data_scheduler", schedule="19:30 后补齐"),
+               _plain_status("app.core.data_scheduler", schedule="19:30 后补齐",
+                             compat_owner="新中心 daily_market / daily_sync_legacy（17:15/17:22）"),
                lambda: __import__("app.core.data_scheduler", fromlist=["_refresh_valuation_if_due"])._refresh_valuation_if_due(
                    datetime.now()), "已最新则跳过", []),
         JobDef("membership", "指数成分月度快照", "数据管道", "每月首个交易日",
                "PIT 选股池成分更新，同步 DuckDB",
-               _plain_status("app.core.data_scheduler", schedule="每月首个交易日"),
+               _plain_status("app.core.data_scheduler", schedule="每月首个交易日",
+                             compat_owner="新中心 daily_index_membership（17:20 月度）"),
                lambda: __import__("app.core.data_scheduler", fromlist=["_refresh_membership_if_due"])._refresh_membership_if_due(
                    datetime.now()), "已最新则跳过", [], stale_hours=840),
         JobDef("financials", "财报三表增量", "数据管道", "按披露截止日",
                "financials_raw 按报告期增量 + 45 天晚披露重拉窗口",
-               _plain_status("app.core.data_scheduler", schedule="按披露截止日"),
+               _plain_status("app.core.data_scheduler", schedule="按披露截止日",
+                             compat_owner="新中心 daily_financials（16:50）"),
                lambda: __import__("app.core.data_scheduler", fromlist=["_refresh_financials_if_due"])._refresh_financials_if_due(
                    datetime.now()), "已最新则跳过", [], never_stale=True),
         JobDef("db_backup", "数据库热备份", "数据管道", "ETL 成功后",
                "VACUUM INTO 热备（含 WAL），失败不影响 ETL 成功判定",
-               _plain_status("app.core.data_scheduler", schedule="ETL 成功后"),
+               _plain_status("app.core.data_scheduler", schedule="ETL 成功后",
+                             compat_owner="新中心 daily_legacy_fallback（19:00 成功后备份）"),
                lambda: __import__("app.core.data_scheduler", fromlist=["_backup_async"])._backup_async(
                    str(Path(__file__).resolve().parents[1])), "异步 ~40s", []),
         JobDef("hot_brief", "热点简报", "资讯采集", "交易日 8 轮",
                "财联社+境外+DeepSeek+媒体腿，编号 F/O/S/M",
-               _plain_status("app.core.hot_brief_scheduler", extra_keys=("next_slot", "done_today")),
+               _plain_status("app.core.hot_brief_scheduler", extra_keys=("next_slot", "done_today"),
+                             compat_owner="容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"),
                lambda: __import__("app.core.hot_brief_scheduler", fromlist=["_run_once"])._run_once(minutes=60), "", []),
         JobDef("brief_digest", "投研日报", "资讯采集", "21:45",
                "v4-pro 推理模型汇总当日要点，约 100 秒",
@@ -493,37 +520,47 @@ def _build_jobs() -> dict[str, JobDef]:
         JobDef("news_feed", "资讯采集", "资讯采集", "每 10 分钟",
                "财联社/东财/新浪快讯 + 每小时慢腿 + 股吧退避",
                _plain_status("app.core.news_feed_scheduler", schedule="每 10 分钟",
-                             extra_keys=("guba_next_min", "guba_fail")),
+                             extra_keys=("guba_next_min", "guba_fail"),
+                             compat_owner="容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"),
                lambda: __import__("app.core.news_feed_scheduler", fromlist=["_run_once"])._run_once(
                    with_slow=True, with_guba=True), "", [], stale_hours=2),
         JobDef("foreign_news", "境外资讯", "资讯采集", "每日 4 时点",
                "境外源采集 + 摘要入库（简报 O 腿）",
-               _plain_status("app.core.foreign_news_scheduler", extra_keys=("next_slot", "done_today")),
+               _plain_status("app.core.foreign_news_scheduler", extra_keys=("next_slot", "done_today"),
+                             compat_owner="容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"),
                lambda: __import__("app.core.foreign_news_scheduler", fromlist=["_run_once"])._run_once(), "", []),
-        JobDef("quote_snapshot", "收盘行情快照", "行情与资金", "18:30",
+        JobDef("quote_snapshot", "收盘行情快照", "行情与资金", "18:30 / 19:30",
                "全市场涨跌家数/ETF 申赎/龙虎榜 → 日报素材",
-               _plain_status("app.core.quote_scheduler", schedule="18:30", extra_keys=("snapshot",)),
+               _plain_status("app.core.quote_scheduler", schedule="18:30 / 19:30",
+                             extra_keys=("snapshot",),
+                             compat_owner="新中心 daily_quote_snapshot（18:30/19:30）"),
                lambda: __import__("app.core.quote_scheduler", fromlist=["_try_refresh"])._try_refresh(), "", []),
-        JobDef("nsi_signal", "国证 A 指信号", "行情与资金", "多时点",
+        JobDef("nsi_signal", "国证 A 指信号", "行情与资金", "08:30 每日",
                "nsi_daily.py 子进程，生成信号与仓位",
-               _plain_status("app.core.nsi_scheduler", extra_keys=("slots", "done_today")),
+               _plain_status("app.core.nsi_scheduler", schedule="08:30",
+                             extra_keys=("slots", "done_today"),
+                             compat_owner="新中心 daily_nsi_signal（08:30）"),
                lambda: __import__("app.core.nsi_scheduler", fromlist=["run_now"]).run_now(), "", []),
         JobDef("etf_sample", "ETF 盘中采样", "行情与资金", "交易日盘中",
                "20 只 ETF 分钟线采样（看板实时）",
                _plain_status("app.core.etf_flow_scheduler", schedule="交易日盘中",
-                             extra_keys=("last_sample_points", "done_today")),
+                             extra_keys=("last_sample_points", "done_today"),
+                             compat_owner="容器 legacy_etf_daemon（新中心 daily_etf_daemon 守护）"),
                lambda: __import__("app.core.etf_flow_scheduler", fromlist=["_sample"])._sample(), "", []),
-        JobDef("etf_daily", "ETF 日级更新", "行情与资金", "19:30",
+        JobDef("etf_daily", "ETF 日级更新", "行情与资金", "19:50 / 20:50",
                "ETF 分钟线补齐 + 资金流重算",
-               _plain_status("app.core.etf_flow_scheduler", schedule="19:30"),
+               _plain_status("app.core.etf_flow_scheduler", schedule="19:50 / 20:50",
+                             compat_owner="新中心 daily_etf_flow（19:50/20:50）"),
                lambda: __import__("app.core.etf_flow_scheduler", fromlist=["_refresh"])._refresh(), "", []),
-        JobDef("etf_share", "全市场 ETF 份额", "行情与资金", "08:30（T+1）",
+        JobDef("etf_share", "全市场 ETF 份额", "行情与资金", "08:40 / 09:40（T+1）",
                "tushare fund_share 全市场份额 + 申赎重算，日报素材",
-               _plain_status("app.core.etf_flow_scheduler", schedule="08:30（T+1）"),
+               _plain_status("app.core.etf_flow_scheduler", schedule="08:40 / 09:40（T+1）",
+                             compat_owner="新中心 daily_etf_share（08:40/09:40）"),
                lambda: __import__("app.core.etf_flow_scheduler", fromlist=["_refresh_share"])._refresh_share(), "", []),
         JobDef("wechat_collect", "公众号采集", "资讯采集", "08:20 / 20:40",
                "微信读书官方接口拉正文，reviewId 幂等",
-               _plain_status("app.core.wechat_scheduler", extra_keys=("slots", "done_today", "retry_today")),
+               _plain_status("app.core.wechat_scheduler", extra_keys=("slots", "done_today", "retry_today"),
+                             compat_owner="容器 legacy_biz_daemon（新中心 daily_biz_daemon 守护）"),
                lambda: __import__("app.core.wechat_scheduler", fromlist=["run_now"]).run_now(),
                "子进程 5400s 上限", []),
         JobDef("auto_mining", "GP 因子挖矿", "策略研究", "交易日可配置",
@@ -591,7 +628,7 @@ _DISK_QUERIES: dict[str, str] = {
     # ETF 三兄弟（2026-12-07 补）：容器一重启就 IDLE，页面看着像「从没跑过」，
     # 实际库里天天有数据。etf_sample 是盘中采样，取采样时间；另两个取交易日。
     "etf_sample": "select max(sample_time) from etf_quote_intraday",
-    "etf_daily": "select max(trade_date) from etf_daily_bar",
+    "etf_daily": "select max(trade_date) from etf_flow_daily",
     "etf_share": "select max(trade_date) from etf_share_daily",
 }
 
@@ -668,6 +705,9 @@ def _disk_last(job_id: str) -> dict:
                 out.setdefault("last_ok", out.get("last"))
         except Exception:  # noqa: BLE001
             pass
+    elif job_id == "nsi_signal":
+        # 二期第十批：旧 nsi 调度线程停用后内存状态为空，信号文件 mtime 即最后刷新时间
+        candidates = [str(Path(os.getenv("QUANT_DATA_DIR") or "/data") / "research" / "nsi_signal.csv")]
     for fp in candidates:
         try:
             p = Path(fp)

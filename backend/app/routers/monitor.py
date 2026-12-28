@@ -747,11 +747,19 @@ def monitor_status():
         etl = ds_status()
         paper_alive = False
         try:
-            from app.core.engine import paper_scheduler
+            from app.core import biz_runtime
 
-            paper_alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
+            # 二期第十一批：兼容模式下 paper 线程在 legacy_biz_daemon 里（不在本进程）
+            paper_alive = biz_runtime.thread_alive("paper-scheduler")
         except Exception:  # noqa: BLE001
             paper_alive = False
+        if not paper_alive:
+            try:
+                from app.core.engine import paper_scheduler
+
+                paper_alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
+            except Exception:  # noqa: BLE001
+                paper_alive = False
 
         tasks = task_queue.list_tasks(limit=10)
         running = sum(1 for t in tasks if t["status"] == "running")

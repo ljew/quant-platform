@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -64,7 +65,11 @@ def _today() -> str:
 
 def get_status() -> dict:
     with _lock:
-        return {**_status, "done_today": sorted(k for k in _done if k.startswith(_today()))}
+        out = {**_status, "done_today": sorted(k for k in _done if k.startswith(_today()))}
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        out["enabled"] = True
+        out["owner"] = "新中心 daily_nsi_signal（08:30）"
+    return out
 
 
 def _script() -> Path | None:
@@ -183,6 +188,12 @@ def start_nsi_scheduler(enabled: bool = True) -> threading.Thread:
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（start_nsi_scheduler）")
         return _sched_thread
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第十批：NSI 信号由新中心 daily_nsi_signal（08:30 每日）核对与触发，
+        # 旧 FastAPI 进程不再起调度线程；手动 run_now 接口仍可用。
+        logger.info("旧 NSI 调度线程已停用（QUANT_DUCKDB_COMPAT=1）："
+                    "由新中心 daily_nsi_signal 08:30 负责")
+        return None
     with _lock:
         _status["enabled"] = enabled
     t = threading.Thread(target=_loop, args=(enabled,), daemon=True, name="nsi-scheduler")

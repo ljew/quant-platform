@@ -15,6 +15,11 @@ open http://127.0.0.1:8000
 
 前端由后端托管构建产物，打开即用。
 
+> **统一入口（2026-12-27）**：新数据中心（`~/quant-data`，原独立地址 `http://127.0.0.1:8100`）已并入同一入口——
+> 后端根级 `/datacenter/*` 反代到宿主 `:8100`（`backend/app/routers/datacenter.py`），左栏「问数」与
+> 「新数据中心」组（问数 `#ask` / 总览 `#dc`）用 iframe 打开（`web/src/pages/DataCenterPage.tsx`）；
+> `http://127.0.0.1:8100/` 直连仍可用。
+
 **改前端代码时**（才需要临时开 Vite）：
 
 ```bash

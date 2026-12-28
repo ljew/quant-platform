@@ -35,6 +35,10 @@ def get_status() -> dict:
         base = dict(_status)
     base["snapshot"] = quote_snapshot.get_status()
     base["run_at"] = f"{RUN_HOUR:02d}:{RUN_MIN:02d}"
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第十批：旧线程已停，状态接口标明由新中心接管（勿显示「未启用」）
+        base["enabled"] = True
+        base["owner"] = "新中心 daily_quote_snapshot（18:30/19:30）"
     return base
 
 
@@ -113,6 +117,12 @@ def start_quote_scheduler(enabled: bool | None = None) -> threading.Thread:
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（quote_scheduler）")
         return _sched_thread
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第十批：收盘快照由新中心 daily_quote_snapshot（18:30/19:30）核对与补触发，
+        # 旧 FastAPI 进程不再起调度线程；手动 /market/quote/refresh 等接口仍可用。
+        logger.info("旧行情快照调度线程已停用（QUANT_DUCKDB_COMPAT=1）："
+                    "由新中心 daily_quote_snapshot 18:30/19:30 负责")
+        return None
     if enabled is None:
         enabled = os.getenv("QUANT_QUOTE_SCHEDULE", "1") not in ("0", "", "false", "False")
     with _lock:

@@ -99,15 +99,17 @@ def _next_slot(now: datetime, slots: tuple[int, ...]) -> str:
 
 
 def get_status() -> dict:
+    from app.core import biz_runtime
     now = datetime.now()
     slots = _slots_for(now.date())
     today = now.strftime("%Y-%m-%d")
-    return {**_status,
-            "slot_minute": SLOT_MINUTE,
-            "slots_today": list(slots),
-            "is_trading_day": slots == SLOTS_TRADING,
-            "next_slot": _next_slot(now, slots),
-            "done_today": sorted(k for k in _done if k.startswith(today))}
+    out = {**_status,
+           "slot_minute": SLOT_MINUTE,
+           "slots_today": list(slots),
+           "is_trading_day": slots == SLOTS_TRADING,
+           "next_slot": _next_slot(now, slots),
+           "done_today": sorted(k for k in _done if k.startswith(today))}
+    return biz_runtime.overlay("hot_brief", out)
 
 
 def _seed_done_from_db() -> set[str]:
@@ -324,7 +326,11 @@ def _loop(enabled: bool) -> None:
 
 def start_hot_brief_scheduler(enabled: bool | None = None) -> threading.Thread:
     """启动守护线程。enabled 缺省读 QUANT_HOT_BRIEF（默认开）。"""
+    from app.core import biz_runtime
     global _sched_thread
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：热点简报调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return None
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（hot_brief）")
         return _sched_thread

@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import date, datetime, time as dtime
@@ -74,7 +75,11 @@ def _today() -> str:
 
 def get_status() -> dict:
     with _lock:
-        return {**_status, "done_today": sorted(k for k in _done if k.startswith(_today()))}
+        out = {**_status, "done_today": sorted(k for k in _done if k.startswith(_today()))}
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        out["enabled"] = True
+        out["owner"] = "盘中 legacy_etf_daemon（新中心 daily_etf_daemon 守护）；日更/份额 新中心 daily_etf_flow / daily_etf_share"
+    return out
 
 
 # ── 三个动作 ──────────────────────────────────────────────────────────
@@ -247,6 +252,13 @@ def start_etf_flow_scheduler(enabled: bool = True) -> threading.Thread:
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（start_etf_flow_scheduler）")
         return _sched_thread
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第十批：盘中采样/官方分钟线重试由容器内常驻 legacy_etf_daemon 负责
+        # （新中心 daily_etf_daemon 09:15~15:15 拉起保活），19:30 日更与 08:30 份额
+        # 由新中心 daily_etf_flow / daily_etf_share 核对补触发；旧线程不再启动。
+        logger.info("旧 ETF 资金流调度线程已停用（QUANT_DUCKDB_COMPAT=1）："
+                    "盘中由 legacy_etf_daemon（新中心守护）负责，日更/份额由新中心 job 负责")
+        return None
     with _lock:
         _status["enabled"] = enabled
     t = threading.Thread(target=_loop, args=(enabled,), daemon=True,

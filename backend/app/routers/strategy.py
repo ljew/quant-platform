@@ -626,6 +626,9 @@ def _run_portfolio(db, req, meta, params, progress_cb=None):
     except Exception:  # noqa: BLE001
         result.valuation_pit_coverage = 0.0
 
+    result.rebalance_errors = getattr(engine, "rebalance_errors", 0)
+    result.rebalance_first_error = getattr(engine, "rebalance_first_error", None)
+
     # 假空仓保护：调仓持续抛异常 → 策略永远不建仓，收益恒 0 却看不出是 bug。
     # 典型触发：membership 快照日类型不对（date vs str）导致 _members_on 比较失败。
     if getattr(engine, "rebalance_errors", 0) and (result.trade_count or 0) == 0:

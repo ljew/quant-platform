@@ -717,14 +717,37 @@ def scheduler_state() -> dict:
     nxt = now.replace(hour=DAILY_HOUR, minute=DAILY_MINUTE, second=0, microsecond=0)
     if nxt <= now:
         nxt = nxt + timedelta(days=1)
-    return {
+    last_run_date = _daily_state["last_run_date"] or None
+    last_error = _daily_state["last_error"]
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1" and not last_run_date:
+        # 二期第十批：旧每日线程已停（新中心 daily_research_orchestrator 触发），
+        # 本进程 _daily_state 恒空，回查 DB 今日槽位后的编排记录以免页面误显示「未跑」。
+        try:
+            from app.database import SessionLocal
+
+            slot = now.replace(hour=DAILY_HOUR, minute=DAILY_MINUTE, second=0, microsecond=0)
+            with SessionLocal() as db:
+                row = db.execute(
+                    select(ResearchRun).where(ResearchRun.started_at >= slot)
+                    .order_by(ResearchRun.id.desc())
+                ).scalars().first()
+                if row:
+                    last_run_date = now.date().isoformat()
+                    if row.status == "FAILED":
+                        last_error = row.error
+        except Exception as e:  # noqa: BLE001
+            logger.debug("scheduler_state 回查编排记录失败：%s", e)
+    out = {
         "enabled": True,
         "run_at": f"{DAILY_HOUR:02d}:{DAILY_MINUTE:02d}",
-        "last_run_date": _daily_state["last_run_date"] or None,
-        "last_error": _daily_state["last_error"],
+        "last_run_date": last_run_date,
+        "last_error": last_error,
         "next_run": nxt.isoformat(timespec="seconds"),
         "gate_countdown_sec": GATE_COUNTDOWN_SEC,
     }
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        out["owner"] = "新中心 daily_research_orchestrator（17:30）"
+    return out
 
 
 def _reap_zombie_runs(older_than_hours: int = 3) -> int:
@@ -775,6 +798,13 @@ def start_daily_scheduler() -> None:
     global _sched_started
     if _sched_started:
         print("[orchestrator] 调度器已在运行，跳过重复启动")
+        return
+    if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+        # 二期第十批：新中心 daily_research_orchestrator（17:30）触发 start_run，
+        # 旧 FastAPI 进程不再起每日定时线程；保留 _reap_zombie_runs 清残留 RUNNING。
+        _reap_zombie_runs()
+        logger.info("旧研究编排每日调度线程已停用（QUANT_DUCKDB_COMPAT=1）："
+                    "由新中心 daily_research_orchestrator 17:30 触发")
         return
     _reap_zombie_runs()
 

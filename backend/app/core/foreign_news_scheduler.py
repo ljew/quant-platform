@@ -30,15 +30,17 @@ _done_slots: set[str] = set()   # "YYYY-MM-DD#HH:MM"
 
 
 def get_status() -> dict:
+    from app.core import biz_runtime
     now = datetime.now()
     today = now.strftime("%Y-%m-%d")
-    return {
+    out = {
         **_status,
         "slots": [f"{h:02d}:{m:02d}" for h, m in SLOTS],
         "timezone": "Asia/Shanghai",
         "done_today": sorted(k for k in _done_slots if k.startswith(today)),
         "next_slot": _next_slot(now),
     }
+    return biz_runtime.overlay("foreign_news", out)
 
 
 def _slot_key(day: str, hour: int, minute: int) -> str:
@@ -140,7 +142,11 @@ def _loop(enabled: bool) -> None:
 
 def start_foreign_news_scheduler(enabled: bool | None = None) -> threading.Thread:
     """启动守护线程。enabled 缺省读 QUANT_FOREIGN_NEWS（默认开）。"""
+    from app.core import biz_runtime
     global _sched_thread
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：境外资讯调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return None
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（foreign_news）")
         return _sched_thread

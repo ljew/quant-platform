@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quant.backend</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>/Users/happyljew/Desktop/kimiwork/Quant/quant-platform/backend/scripts/run_backend_launchd.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/happyljew/Desktop/kimiwork/Quant/quant-platform/backend</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>/Users/happyljew/Desktop/kimiwork/Quant/quant-platform/backend</string>
+        <key>QUANT_DATA_SCHEDULE</key>
+        <string>1</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <!-- 只在异常退出时重启；包装脚本发现端口被占会 exit 0（正常退出）→ 不重启，
+             避免"bind 失败 → KeepAlive 重启 → 每次退出 unlink -wal → 幽灵 inode"的死循环 -->
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <key>ProcessType</key>
+    <string>Background</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/happyljew/Library/Logs/quant-backend.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/happyljew/Library/Logs/quant-backend.log</string>
+</dict>
+</plist>

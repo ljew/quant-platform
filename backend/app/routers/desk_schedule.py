@@ -318,7 +318,10 @@ def loop():
 
 
 def start():
+    from app.core import biz_runtime
     global _thread
+    if biz_runtime.compat_skip_daemon():
+        return
     if os.getenv("QUANT_SCHEDULERS","1")=="0" or (_thread and _thread.is_alive()):
         return
     _stop.clear()

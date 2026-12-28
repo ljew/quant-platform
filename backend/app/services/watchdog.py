@@ -154,6 +154,27 @@ def _maybe_heal(db, health: dict) -> str | None:
             return None
         if orchestrator._daily_state.get("last_run_date") == now.date().isoformat():
             return None
+        # 二期第十批：旧每日调度线程已在兼容模式下停用（新中心 daily_research_orchestrator
+        # 17:30 触发，在另一进程跑），本进程 _daily_state 永远为空 —— 必须回查 DB：
+        # 今日槽位之后已有 SUCCESS / RUNNING 编排就不再重复补跑。
+        try:
+            from sqlalchemy import select as _select
+
+            from app.database import SessionLocal as _SL
+            from app.models import ResearchRun as _RR
+
+            _slot = now.replace(hour=orchestrator.DAILY_HOUR,
+                                minute=orchestrator.DAILY_MINUTE,
+                                second=0, microsecond=0)
+            with _SL() as _db:
+                _n = _db.execute(_select(_RR.id).where(
+                    _RR.status.in_(("SUCCESS", "RUNNING")),
+                    _RR.started_at >= _slot,
+                )).first()
+            if _n:
+                return None
+        except Exception as _e:  # noqa: BLE001
+            logger.warning("watchdog 回查编排记录失败（按未跑处理）：%s", str(_e)[:120])
         rid = orchestrator.start_run(db, trigger="watchdog")
         _state["last_heal"] = f"{now:%H:%M} 补跑 run#{rid}"
         logger.warning("watchdog 触发补跑：run#%s", rid)
@@ -217,7 +238,11 @@ _sched_started = False
 
 def start_watchdog(interval_sec: int | None = None) -> None:
     """启动看门狗线程（daemon，随进程退出）。"""
+    from app.core import biz_runtime
     global _sched_started
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：看门狗线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return
     if _sched_started:
         logger.info("调度器已在运行，跳过重复启动（start_watchdog）")
         return
@@ -251,7 +276,8 @@ def start_watchdog(interval_sec: int | None = None) -> None:
 
 
 def status() -> dict:
-    return dict(_state)
+    from app.core import biz_runtime
+    return biz_runtime.overlay("watchdog", dict(_state))
 
 def _notify_paper_proposals(db, props: list[dict]) -> None:
     """把「可建盘」的候选推给人。同一天只发一次，避免 30 秒轮询刷屏。

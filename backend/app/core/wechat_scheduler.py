@@ -147,8 +147,9 @@ def _load_report() -> dict:
 
 
 def get_status() -> dict:
+    from app.core import biz_runtime
     with _lock:
-        return {
+        out = {
             **_status,
             "done_today": sorted(k for k in _done if k.startswith(_today())),
             "retry_today": {k: v["attempts"] for k, v in _retry.items()
@@ -156,6 +157,7 @@ def get_status() -> dict:
             "max_attempts": _MAX_ATTEMPTS,
             "last_report": _load_report(),
         }
+    return biz_runtime.overlay("wechat", out)
 
 
 def _today() -> str:
@@ -410,7 +412,11 @@ _sched_thread: threading.Thread | None = None
 
 def start_wechat_scheduler(enabled: bool | None = None) -> threading.Thread:
     """启动抓取 daemon 线程。enabled 缺省读 QUANT_WECHAT_SCHEDULE（默认开）。"""
+    from app.core import biz_runtime
     global _sched_thread
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：公众号调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return None
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（start_wechat_scheduler）")
         return _sched_thread

@@ -630,6 +630,11 @@ class PortfolioBacktestEngine:
                 self._pending_orders = []
                 try:
                     strat.rebalance(ctx, d)
+                except MemoryError:
+                    # 内存耗尽必须冒泡：被 except Exception 吞掉会变成「少调仓一次」，
+                    # 回测照常出数但收益漂移（2026-12-27 实测 ulimit -v 下 jk001r
+                    # 同一份数据跑出 +117.88% / +121.90% / +123.05%）。
+                    raise
                 except Exception as e:  # noqa: BLE001
                     # ⚠️ 不能只记日志：调仓持续抛异常会让策略「永远空仓」，
                     #    表现为收益恒 0、0 成交，却看不出是 bug 还是真的没信号。
@@ -655,6 +660,8 @@ class PortfolioBacktestEngine:
                 self._pending_orders = []
                 try:
                     strat.on_bar(ctx, d)
+                except MemoryError:
+                    raise
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"on_bar {d} failed: {e}")
                 self._flush_pending_orders(ctx)

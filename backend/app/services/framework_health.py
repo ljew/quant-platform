@@ -233,9 +233,44 @@ def _check_scheduler(db) -> dict[str, Any]:
                 st = OK
             else:
                 st = WARN if age_h <= 72 else FAIL
+            # 报告里的「一致 / 偏离 / 失败」判定原先只写在 JSON 里没人看 —— 基线漂移或
+            # 验证失败会静默存在。这里接进体检：失败 → FAIL，指标偏离 → WARN（并列出超差项）。
+            # 只看 72 小时内更新过的报告，避免几个月前不再跑的归档文件（如 jk002）永久报错。
+            verdict_note = ""
+            v_fail: list[str] = []
+            v_drift: list[str] = []
+            v_ok: list[str] = []
+            now_ts = datetime.now().timestamp()
+            for p in sorted(reps, key=lambda x: x.stat().st_mtime):
+                if (now_ts - p.stat().st_mtime) / 3600 > 72:
+                    continue
+                try:
+                    doc = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001
+                    continue
+                key = p.stem.replace("strategy_verify_", "")
+                for row in (doc.get("rows") or []):
+                    v = row.get("verdict")
+                    if v == "失败":
+                        v_fail.append(f"{key} {str(row.get('detail') or '')[:60]}".strip())
+                    elif v == "偏离":
+                        v_drift.append(f"{key} {str(row.get('detail') or '')[:80]}".strip())
+                    elif v == "一致":
+                        v_ok.append(key)
+            if v_fail:
+                if st != FAIL:
+                    st = FAIL
+                verdict_note = " · 验证失败：" + "；".join(v_fail[:3])
+            elif v_drift:
+                if st == OK:
+                    st = WARN
+                verdict_note = " · 指标偏离：" + "；".join(v_drift[:3])
+            elif v_ok:
+                verdict_note = " · " + "/".join(sorted(set(v_ok))) + " 一致"
             items.append(_item("策略验证", st,
                                f"{newest.name} · {age_h:.1f} 小时前更新"
-                               + ("" if fresh else " · 落后于上一个交易日")))
+                               + ("" if fresh else " · 落后于上一个交易日")
+                               + verdict_note))
     except Exception as e:  # noqa: BLE001
         items.append(_item("策略验证", WARN, f"读取失败 {type(e).__name__}"))
 

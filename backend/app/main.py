@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import data, market, strategy, paper, hedge, monitor, factor, llm, signal, agent, news, auto, research, live_ops, wechat, etf_flow, reports, fund, agent_portal, approvals, horizon
+from app.routers import data, market, strategy, paper, hedge, monitor, factor, llm, signal, agent, news, auto, research, live_ops, wechat, etf_flow, reports, fund, agent_portal, approvals, horizon, datacenter
 from app.routers import rotation, personal, equity, assistant, director, desk_schedule
 from app.schemas import HealthResponse
 
@@ -81,6 +81,8 @@ app.include_router(agent_portal.api_router, prefix=settings.api_prefix)
 # 智能体审批中心：转发到宿主侧 approvals_api（库不进容器，见该模块说明）
 app.include_router(approvals.router, prefix=settings.api_prefix)
 app.include_router(agent_portal.proxy_router)
+# 新数据中心门户（2026-12-27）：根级 /datacenter/* → 宿主 :8100（quant-data 新中心：问数 / 总览 / 数据浏览…）
+app.include_router(datacenter.proxy_router)
 
 
 @app.on_event("startup")

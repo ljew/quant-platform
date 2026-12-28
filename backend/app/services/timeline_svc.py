@@ -82,7 +82,7 @@ DOMAINS: list[dict] = [
      "via": ("step", "extract_attributes")},
     {"g": "行情", "key": "quote_snapshot", "name": "收盘快照", "table": "quote_snapshot",
      "col": "trade_date", "kind": _MARKET, "source": "tushare / 腾讯",
-     "ready": "18:00", "plan": "18:30", "owner": "quote_scheduler",
+     "ready": "18:00", "plan": "18:30/19:30", "owner": "新中心 daily_quote_snapshot",
      "ts": "updated_at", "via": ("sched", "quote_scheduler")},
     {"g": "行情", "key": "index_membership", "name": "指数成分(PIT)", "table": "index_membership",
      "col": "trade_date", "kind": _PERIOD, "source": "tushare index_weight（月级快照）",
@@ -93,7 +93,7 @@ DOMAINS: list[dict] = [
     # ── 资讯 ──
     {"g": "资讯", "key": "news_cls", "name": "财联社电报", "table": "news_feed",
      "col": "fetched_at", "kind": _LIVE, "source": "财联社",
-     "ready": "实时", "plan": "每 10 分钟", "owner": "news_feed_scheduler",
+     "ready": "实时", "plan": "每 10 分钟", "owner": "容器 legacy_biz_daemon（新中心守护）",
      "ts": "fetched_at", "via": ("sched", "news_feed_scheduler")},
     {"g": "资讯", "key": "news_ann", "name": "东财公告", "table": "news_feed",
      "col": "fetched_at", "kind": _LIVE, "source": "东财公告",
@@ -101,7 +101,7 @@ DOMAINS: list[dict] = [
      "via": ("step", "extract_announcements")},
     {"g": "资讯", "key": "news_wechat", "name": "公众号文章", "table": "news_feed",
      "col": "fetched_at", "kind": _LIVE, "source": "微信读书官方接口",
-     "ready": "不定时", "plan": "06:20·20:40", "owner": "wechat_scheduler",
+     "ready": "不定时", "plan": "06:20·20:40", "owner": "容器 legacy_biz_daemon（新中心守护）",
      # 公众号采集落在 data/wechat/state/collect_last.json（内存状态重启就丢）
      "via": ("file", "wechat")},
     {"g": "资讯", "key": "heat", "name": "雪球/股吧热度", "table": "social_heat_daily",
@@ -122,11 +122,11 @@ DOMAINS: list[dict] = [
      "ts": "created_at", "via": ("col", "created_at")},
     {"g": "资讯", "key": "hot_brief", "name": "盘中简报", "table": "hot_brief",
      "col": "created_at", "kind": _LIVE, "source": "财联社+境外+DeepSeek+媒体腿",
-     "ready": "-", "plan": "交易日 8 轮（7/9/10/11/13/14/16/21 时）", "owner": "hot_brief_scheduler",
+     "ready": "-", "plan": "交易日 8 轮（7/9/10/11/13/14/16/21 时）", "owner": "容器 legacy_biz_daemon（新中心守护）",
      "ts": "created_at", "via": ("sched", "hot_brief_scheduler")},
     {"g": "资讯", "key": "brief_digest", "name": "每日简报", "table": "brief_digest",
      "col": "day", "kind": _DAILY, "source": "LLM 汇总（v4-pro）",
-     "ready": "-", "plan": "21:45", "owner": "hot_brief_scheduler",
+     "ready": "-", "plan": "21:45", "owner": "容器 legacy_biz_daemon（新中心守护）",
      "via": ("col", "created_at")},
 
     # ── 派生 ──
@@ -140,27 +140,27 @@ DOMAINS: list[dict] = [
      "via": ("step", "sync_duckdb")},
     {"g": "派生", "key": "signal", "name": "选股信号", "table": "signal_daily",
      "col": "date", "kind": _MARKET, "source": "内部选股器",
-     "ready": "-", "plan": "17:30 编排", "owner": "orchestrator",
+     "ready": "-", "plan": "17:30 编排", "owner": "新中心 daily_research_orchestrator",
      "ts": "created_at", "via": ("sched", "orchestrator")},
     {"g": "派生", "key": "paper", "name": "模拟盘快照", "table": "paper_snapshots",
      "col": "date", "kind": _MARKET, "source": "内部撮合",
-     "ready": "-", "plan": "每 30 秒", "owner": "paper_scheduler",
+     "ready": "-", "plan": "每 30 秒", "owner": "容器 legacy_biz_daemon（新中心守护）",
      "ts": "ts", "via": ("sched", "paper_scheduler")},
 
     # ── ETF ──
     {"g": "ETF", "key": "etf_flow", "name": "ETF 资金流", "table": "etf_flow_daily",
      "col": "trade_date", "kind": _MARKET, "source": "东财 / tushare",
-     "ready": "19:00", "plan": "15:05~20:00 采样 + 19:30 日线", "owner": "etf_flow_scheduler",
-     "via": ("sched", "etf_flow_scheduler")},
+     "ready": "19:00", "plan": "19:50/20:50", "owner": "新中心 daily_etf_flow",
+     "ts": "trade_date", "via": ("sched", "etf_flow_scheduler")},
     {"g": "ETF", "key": "etf_share", "name": "ETF 份额", "table": "etf_share_daily",
      "col": "trade_date", "kind": _MARKET, "source": "tushare fund_share（T+1）",
-     "ready": "次日 08:00", "plan": "08:30", "owner": "etf_flow_scheduler",
+     "ready": "次日 08:00", "plan": "08:40/09:40", "owner": "新中心 daily_etf_share",
      # T+1 数据：源端次日才给，期望基准回退一个交易日，否则天天 lag=1 误报
      "tplus": 1,
-     "via": ("sched", "etf_flow_scheduler")},
+     "ts": "trade_date", "via": ("sched", "etf_flow_scheduler")},
     {"g": "ETF", "key": "etf_quote", "name": "ETF 分钟采样", "table": "etf_quote_intraday",
      "col": "sample_time", "kind": _LIVE, "source": "东财实时",
-     "ready": "盘中", "plan": "盘中每 5 分钟", "owner": "etf_flow_scheduler",
+     "ready": "盘中", "plan": "盘中每分钟", "owner": "容器 legacy_etf_daemon（新中心守护）",
      "ts": "sample_time", "via": ("sched", "etf_flow_scheduler")},
 
     # ── 基金（fund_research.db）──
@@ -673,9 +673,9 @@ def compute_timeline(db, days: int = 1, use_cache: bool = True) -> dict:
                 else:   # _LIVE：看今天有没有东西进来
                     if latest_d == exp_today:
                         row["status"] = "OK"
-                    elif _before_plan(dom["plan"], now) or not _in_session(now):
-                        # 盘中采样类（每 5 分钟一次）在开盘前当然只有昨天的，
-                        # 判 WARN 是噪音 —— 早上 8:50 打开页面不该见红。
+                    elif (_before_plan(dom["plan"], now) or not _in_session(now)
+                          or not _is_td(exp_today)):
+                        # 非交易日/盘后不该要求今天有新数据（周末盘中时段不算盘中）
                         row["status"] = "n/a"
                     else:
                         row["status"] = "WARN"
@@ -824,21 +824,24 @@ def compute_timeline(db, days: int = 1, use_cache: bool = True) -> dict:
 
     # —— ③ 计划表 ————————————————————————————
     schedule = [
-        {"at": "06:20", "label": "公众号采集（早）", "owner": "wechat_scheduler", "group": "资讯"},
-        {"at": "08:30", "label": "券商研报 + ETF 份额", "owner": "nsi / etf_flow", "group": "资讯"},
+        {"at": "06:20", "label": "公众号采集（早）", "owner": "容器 legacy_biz_daemon（新中心守护）", "group": "资讯"},
+        {"at": "08:30", "label": "NSI 信号刷新", "owner": "新中心 daily_nsi_signal", "group": "资讯"},
+        {"at": "08:40/09:40", "label": "ETF 份额补数", "owner": "新中心 daily_etf_share", "group": "行情"},
+        {"at": "09:15~15:15", "label": "ETF 盘中采集守护（每小时 ensure）", "owner": "新中心 daily_etf_daemon", "group": "行情"},
         {"at": "17:15", "label": "行情/估值/指数（新中心）", "owner": "新中心 daily_market", "group": "行情"},
         {"at": "17:22", "label": "新湖 → 旧库同步", "owner": "新中心 daily_sync_legacy", "group": "行情"},
-        {"at": "17:30", "label": "研究编排（8 步 DAG）", "owner": "orchestrator", "group": "派生"},
+        {"at": "17:30", "label": "研究编排（8 步 DAG）", "owner": "新中心 daily_research_orchestrator", "group": "派生"},
         {"at": "18:10", "label": "文本采集 + 基金净值/基础信息", "owner": "新中心 daily_text_collect / daily_fund_sync", "group": "资讯"},
-        {"at": "18:30", "label": "收盘快照", "owner": "quote_scheduler", "group": "行情"},
+        {"at": "18:30/19:30", "label": "收盘快照", "owner": "新中心 daily_quote_snapshot", "group": "行情"},
         {"at": "19:00", "label": "数据管道兜底（编排未成功时）", "owner": "新中心 daily_legacy_fallback", "group": "行情"},
-        {"at": "19:30", "label": "ETF 日线", "owner": "etf_flow_scheduler", "group": "行情"},
+        {"at": "19:50/20:50", "label": "ETF 日线", "owner": "新中心 daily_etf_flow", "group": "行情"},
         {"at": "20:05", "label": "策略验证", "owner": "新中心 daily_strategy_verify", "group": "派生"},
         {"at": "19:50/22:00", "label": "基金管道守护（拉起/保活容器内 daemon）", "owner": "新中心 daily_fund_daemon", "group": "基金"},
         {"at": "21:00", "label": "基金净值采集", "owner": "容器内 daemon（新中心守护）", "group": "基金"},
         {"at": "21:25", "label": "净值入库", "owner": "容器内 daemon（新中心守护）", "group": "基金"},
-        {"at": "20:20", "label": "公众号采集（晚）", "owner": "wechat_scheduler", "group": "资讯"},
-        {"at": "21:45", "label": "每日简报（LLM）", "owner": "hot_brief_scheduler", "group": "资讯"},
+        {"at": "20:40", "label": "公众号采集（晚）", "owner": "容器 legacy_biz_daemon（新中心守护）", "group": "资讯"},
+        {"at": "21:45", "label": "每日简报（LLM）", "owner": "容器 legacy_biz_daemon（新中心守护）", "group": "资讯"},
+        {"at": "每小时 :20", "label": "业务层调度 daemon 保活（biz daemon）", "owner": "新中心 daily_biz_daemon", "group": "系统"},
         {"at": "22:00~23:30", "label": "基金穿透 / 风格 / 回归", "owner": "新中心守护 daemon", "group": "基金"},
         {"at": "23:50", "label": "基金管道日终核对", "owner": "新中心 daily_fund_verify", "group": "基金"},
     ]

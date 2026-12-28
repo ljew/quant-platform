@@ -41,9 +41,11 @@ _sched_thread: threading.Thread | None = None
 
 
 def get_status() -> dict:
-    return {**_status,
-            "fast_interval_min": FAST_INTERVAL_MIN,
-            "guba_interval_min": GUBA_INTERVAL_MIN}
+    from app.core import biz_runtime
+    out = {**_status,
+           "fast_interval_min": FAST_INTERVAL_MIN,
+           "guba_interval_min": GUBA_INTERVAL_MIN}
+    return biz_runtime.overlay("news_feed", out)
 
 
 def _run_once(with_slow: bool, with_guba: bool) -> dict:
@@ -130,7 +132,11 @@ def _loop(enabled: bool) -> None:
 
 def start_news_feed_scheduler(enabled: bool | None = None) -> threading.Thread:
     """启动守护线程。enabled 缺省读 QUANT_NEWS_FEED（默认开）。"""
+    from app.core import biz_runtime
     global _sched_thread
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：资讯同步调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return None
     if _sched_thread is not None and _sched_thread.is_alive():
         logger.info("调度器已在运行，跳过重复启动（news_feed）")
         return _sched_thread

@@ -477,13 +477,18 @@ def _hm(s: str) -> tuple[int, int]:
 
 
 def scheduler_state() -> dict:
+    from app.core import biz_runtime
     cfg = load_config()
-    return {
+    out = {
         "config": cfg,
         "mining_next": f"交易日 {cfg['mining_time']}",
         "review_next": f"周{'一二三四五六日'[cfg['review_weekday']]} {cfg['review_time']}",
         "last_error": _STATE["last_error"],
     }
+    snap = biz_runtime.snapshot("auto_research")
+    if snap and snap.get("last_error"):
+        out["last_error"] = snap["last_error"]
+    return out
 
 
 def _reap_zombie_runs(older_than_hours: int = 2) -> int:
@@ -524,7 +529,11 @@ _sched_started = False
 
 def start_auto_scheduler() -> None:
     """自动研究调度线程（60s 一跳，幂等 + 当日/当周补跑）。"""
+    from app.core import biz_runtime
     global _sched_started
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：自动研究调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return
     if _sched_started:
         logger.info("调度器已在运行，跳过重复启动（start_auto_scheduler）")
         return

@@ -53,6 +53,12 @@ def log(msg: str) -> None:
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
 
 
+def _date_int(s) -> int:
+    """'2026-12-25' / '20261225' → 20261225（int32 可容纳，比字符串省 ~60B/条）。"""
+    s = str(s)
+    return int(s.replace("-", "")[:8]) if "-" in s else int(s[:8])
+
+
 def proj_simplex(v: np.ndarray, s: float) -> np.ndarray:
     """投影到 {x ≥ 0, Σx = s}（Duchi et al. 闭式解）。"""
     if s <= 0:
@@ -101,18 +107,87 @@ def solve(X: np.ndarray, y: np.ndarray, w: np.ndarray,
     return beta, max(-1.0, min(1.0, r2)), ss_res / max(float(w.sum()), 1e-9)
 
 
-def load_nav(con: sqlite3.Connection) -> dict[str, dict[str, float]]:
+def load_nav(con: sqlite3.Connection) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """流式读净值 → {ts_code: (日期 int32 数组, 日收益% float64 数组)}。
+
+    原实现 pd.read_sql 全量 1185 万行再转成 {code: {date: ret}} 嵌套字典，实测
+    加载阶段峰值常驻 4.0G（容器上限 5.37G；22:35-22:40 与 nowcast/style_nowcast
+    等阶段并发时直接 exit=-9，11-25 曾整轮失败）。改成游标按 ts_code,nav_date
+    顺序流式算收益，只留紧凑数组（~140MB）；查窗口用 np.searchsorted 定位。
+    口径不变：pct_change(adj_nav)*100，|ret|>50 视为拆分/分红跳变丢弃，NaN 丢弃。
+    """
     n = con.execute("SELECT COUNT(*) FROM fund_nav_daily").fetchone()[0]
+    out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def flush(code, dts, rets):
+        if code is not None and dts:
+            out[code] = (np.asarray(dts, dtype=np.int32),
+                         np.asarray(rets, dtype=np.float64))
+
     if n > 0:
-        nav = pd.read_sql(
-            "SELECT ts_code,nav_date,adj_nav FROM fund_nav_daily ORDER BY ts_code,nav_date", con)
+        cur = con.execute(
+            "SELECT ts_code, nav_date, adj_nav FROM fund_nav_daily ORDER BY ts_code, nav_date")
     else:
         log("库内净值为空，直接读 nav_raw.csv（小样本验证用）")
         nav = pd.read_csv(NAV_CSV, dtype={"ts_code": str, "nav_date": str})
         nav = nav.sort_values(["ts_code", "nav_date"])
-    nav["ret"] = nav.groupby("ts_code").adj_nav.pct_change() * 100
-    nav["ret"] = nav["ret"].mask((nav["ret"] > 50) | (nav["ret"] < -50))
-    return {c: dict(zip(g.nav_date, g.ret)) for c, g in nav.groupby("ts_code", sort=False)}
+        cur = nav[["ts_code", "nav_date", "adj_nav"]].itertuples(index=False, name=None)
+
+    cur_code = None
+    dts: list[int] = []
+    rets: list[float] = []
+    prev = None
+    for code, nav_date, adj_nav in cur:
+        if code != cur_code:
+            flush(cur_code, dts, rets)
+            cur_code, dts, rets, prev = code, [], [], None
+        if adj_nav is not None and not (isinstance(adj_nav, float) and adj_nav != adj_nav):
+            if prev is not None and prev != 0:
+                r = (float(adj_nav) / prev - 1.0) * 100.0
+                if not (r > 50.0 or r < -50.0):
+                    dts.append(_date_int(nav_date))
+                    rets.append(r)
+            prev = float(adj_nav)
+    flush(cur_code, dts, rets)
+    return out
+
+
+def load_exposure(con: sqlite3.Connection, inds: list[str]) -> dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """流式读 fund_industry_exposure（只留 31 个申万一级）→
+    {(ts_code, end_date): (行业下标 int16[], disclosed_w float64[], total_w float64[])}。
+
+    原来 pd.read_sql 269 万行 + groupby 拆 9 万个 DataFrame，和 load_nav 叠加
+    把内存顶到 4G+；同改为游标顺序读 + 紧凑数组（~60MB）。
+    """
+    ipos = {v: i for i, v in enumerate(inds)}
+    ph = ",".join("?" * len(inds))
+    out: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    cur_key = None
+    idx: list[int] = []
+    dws: list[float] = []
+    tws: list[float] = []
+
+    def flush(key, idx, dws, tws):
+        if key is not None and idx:
+            out[key] = (np.asarray(idx, dtype=np.int16),
+                        np.asarray(dws, dtype=np.float64),
+                        np.asarray(tws, dtype=np.float64))
+
+    cur = con.execute(
+        "SELECT ts_code, end_date, industry, disclosed_w, total_w "
+        "FROM fund_industry_exposure "
+        f"WHERE industry IN ({ph}) ORDER BY ts_code, end_date", inds)
+    for code, end_date, industry, dw, tw in cur:
+        key = (code, end_date)
+        if key != cur_key:
+            flush(cur_key, idx, dws, tws)
+            cur_key = key
+            idx, dws, tws = [], [], []
+        idx.append(ipos[industry])
+        dws.append(float(dw or 0.0))
+        tws.append(float(tw or 0.0))
+    flush(cur_key, idx, dws, tws)
+    return out
 
 
 def main() -> None:
@@ -132,6 +207,7 @@ def main() -> None:
     piv = sw.pivot_table(index="trade_date", columns="industry", values="ret",
                          aggfunc="first").sort_index()
     dates = piv.index.tolist()
+    dates_i = np.asarray([_date_int(d) for d in dates], dtype=np.int32)
     X_all = piv.reindex(columns=inds).fillna(0.0).to_numpy(dtype=np.float64)
     log(f"  行业 {K} 个 / 交易日 {len(dates)} 个 / {dates[0]}~{dates[-1]}")
 
@@ -149,11 +225,8 @@ def main() -> None:
     if args.sample:
         codes = sorted(sec.ts_code.unique())[:args.sample]
         sec = sec[sec.ts_code.isin(codes)].copy()
-    exp = pd.read_sql(
-        "SELECT ts_code,end_date,industry,disclosed_w,total_w FROM fund_industry_exposure", con)
-    exp = exp[exp.industry.isin(inds)]
-    exp_map = {k: g for k, g in exp.groupby(["ts_code", "end_date"], sort=False)}
-    log(f"  待回归截面 {len(sec):,} 个 / 行业权重行 {len(exp):,}")
+    exp_map = load_exposure(con, inds)
+    log(f"  待回归截面 {len(sec):,} 个 / 行业权重组 {len(exp_map):,}")
 
     reg_rows: list[tuple] = []
     meta_rows: list[tuple] = []
@@ -164,19 +237,22 @@ def main() -> None:
         if not nmap:
             skipped += len(grp)
             continue
+        nd, nr = nmap
         for r in grp.itertuples(index=False):
             i = bisect.bisect_right(dates, r.end_date) - 1
             if i < 0:
                 skipped += 1
                 continue
             lo = max(0, i - WINDOW + 1)
-            ys = np.array([nmap.get(d, np.nan) for d in dates[lo:i + 1]], dtype=float)
-            mask = np.isfinite(ys)
+            win = dates_i[lo:i + 1]
+            pos = np.searchsorted(nd, win)
+            pos_c = np.minimum(pos, nd.size - 1)
+            mask = (pos < nd.size) & (nd[pos_c] == win)
             if int(mask.sum()) < MIN_OBS:
                 skipped += 1
                 continue
             X = X_all[lo:i + 1][mask]
-            y = ys[mask]
+            y = nr[pos_c[mask]]
             # 低信息截面：净值长期不更新 / 债基特征时 y 方差趋近 0，
             # 硬约束 Σβ≈100% 会制造巨大残差、R² 变成大负数，必须剔除而非硬算。
             if float(np.std(y)) < 0.15:
@@ -190,10 +266,8 @@ def main() -> None:
                 continue
             lower = np.zeros(K)
             bayes = np.zeros(K)
-            for e in g.itertuples(index=False):
-                j = ipos[e.industry]
-                lower[j] = float(e.disclosed_w or 0)
-                bayes[j] = float(e.total_w or 0)
+            lower[g[0]] = g[1]
+            bayes[g[0]] = g[2]
             equity = float(bayes.sum())   # 只回归申万行业；港股/其他保持贝叶斯值
             if equity <= 0 or equity < lower.sum():
                 skipped += 1

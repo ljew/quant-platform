@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+import os
+import socket
 from datetime import date, timedelta
 
 from sqlalchemy import select
@@ -109,6 +111,10 @@ def _fetch_csindex(index_code: str, ms: date, me: date) -> tuple[str, set] | Non
     覆盖范围：中证/上证系列（000906/000300/000905/000852/000016 等），
     深证系列（399006 创业板指）不在其中，会返回异常交由下一级兜底。
     """
+    # csindex 只返回「最新一期」快照：历史月份（距今天超过 45 天）必然不在 [ms, me] 内，
+    # 直接返回 None，省掉每晚验证对缺口的末月白等一次外网请求（2026-12-27 优化）。
+    if me < date.today() - timedelta(days=45):
+        return None
     try:
         import akshare as ak
     except Exception:  # noqa: BLE001
@@ -170,12 +176,24 @@ def _fetch_online(index_code: str, ms: date, me: date) -> tuple[str, set] | None
 
     优先级：tushare（可回溯历史）→ 中证官网（最新期，免费无限速）→ 新浪（当前成分）。
     任一源成功即返回；全部失败返回 None（调用方跳过该月，不影响已落库快照）。
+
+    QUANT_MEMBERSHIP_OFFLINE=1 时完全离线（策略验证/可复现回测用：不许读外网、不许回填库）。
+    其余场景给在线请求套 20s socket 默认超时 —— akshare/tushare 的 requests 调用没设
+    timeout，一旦外网卡住会把整个回测/验证挂到任务硬超时（2026-12-27 实测卡 8 分钟+）。
     """
-    return (
-        _fetch_tushare(index_code, ms, me)
-        or _fetch_csindex(index_code, ms, me)
-        or _fetch_sina(index_code, ms, me)
-    )
+    if str(os.getenv("QUANT_MEMBERSHIP_OFFLINE", "")).strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    timeout = float(os.getenv("QUANT_MEMBERSHIP_NET_TIMEOUT", "20") or 20)
+    old = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(timeout)
+    try:
+        return (
+            _fetch_tushare(index_code, ms, me)
+            or _fetch_csindex(index_code, ms, me)
+            or _fetch_sina(index_code, ms, me)
+        )
+    finally:
+        socket.setdefaulttimeout(old)
 
 
 def _persist(db: Session, index_code: str, trade_date: date, symbols: set[str]) -> None:

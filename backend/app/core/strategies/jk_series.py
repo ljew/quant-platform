@@ -312,6 +312,8 @@ class JKFactorStrategy(PortfolioStrategy):
                         sym, 0.0, "jk_trailing_stop",
                         f"移动止损 持有{hd}日 自峰值{(px / peak - 1) * 100:.1f}%")
                     self._forget(sym)
+            except MemoryError:
+                raise
             except Exception:  # noqa: BLE001 —— 单只止损失败不影响其余持仓
                 continue
         if date[8:] <= "03":
@@ -393,6 +395,8 @@ class JKFactorStrategy(PortfolioStrategy):
                     continue
                 data[sym] = {"roe": float(roe), "fcfoe": fcfoe}
                 passed.append(sym)
+            except MemoryError:
+                raise
             except Exception:
                 continue
         return passed, data
@@ -428,6 +432,8 @@ class JKFactorStrategy(PortfolioStrategy):
                 p12m = c[-253] if len(c) >= 253 else c[0]
                 m121[sym] = (p1m / p12m - 1) if p12m > 0 else 0.0
                 m61[sym] = (p1m / p6m - 1) if p6m > 0 else 0.0
+            except MemoryError:
+                raise
             except Exception:
                 continue
         return pv, m121, m61, trend, volad, chg

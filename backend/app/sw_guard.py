@@ -248,6 +248,9 @@ def nightly():
 
 
 def start():
+    from app.core import biz_runtime
+    if biz_runtime.compat_skip_daemon():
+        return
     if os.getenv("QUANT_SCHEDULERS","1")!="0":
         threading.Thread(target=nightly,name="sw20",daemon=True).start()
 

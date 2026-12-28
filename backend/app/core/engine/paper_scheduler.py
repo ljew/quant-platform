@@ -105,7 +105,11 @@ def _loop() -> None:
 
 
 def start_paper_scheduler() -> None:
+    from app.core import biz_runtime
     global _thread, _stop
+    if biz_runtime.compat_skip_daemon():
+        logger.info("二期第十一批：模拟盘调度线程已迁出（容器 legacy_biz_daemon，新中心 daily_biz_daemon 守护）")
+        return
     if _thread and _thread.is_alive():
         return
     _stop = False
