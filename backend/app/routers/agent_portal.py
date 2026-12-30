@@ -349,3 +349,28 @@ async def portal_boot() -> Response:
     if not token:
         return RedirectResponse("/agent/", status_code=303)
     return RedirectResponse(f"/agent/?token={token}&__booted=1", status_code=303)
+
+
+@api_router.get("/inventory30")
+def inventory30():
+    """Only read the sanitized Mac snapshot, never the host profile or credentials."""
+    import json
+    import re
+    folder=Path("/data") if Path("/.dockerenv").exists() else Path(__file__).resolve().parents[3]/"data"
+    try:
+        obj=json.loads((folder/"desk-registry30.json").read_text())
+        if obj["state"] in ("missing","parser","invalid"):
+            return {"state":obj["state"]}
+        if obj["state"]!="profile" or not re.fullmatch(r"[0-9T:+-]{19,25}",obj["time"]):
+            raise ValueError
+        rows=[]
+        for item in obj["items"]:
+            if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}",item["id"])
+                    or item["kind"] not in ("mcp","agent") or type(item["on"]) is not bool):
+                raise ValueError
+            rows.append({k:item[k] for k in ("id","kind","on")})
+        return dict(state="profile",time=obj["time"],items=rows)
+    except FileNotFoundError:
+        return {"state":"unscanned"}
+    except (ValueError,KeyError,TypeError,OSError):
+        return {"state":"invalid"}

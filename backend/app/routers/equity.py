@@ -40,7 +40,8 @@ def change(values, n):
 
 
 @router.get("/{code}")
-def overview(code: str, db: Session = Depends(get_db)):
+def overview(code: str, db: Session = Depends(get_db), lens: bool=False):
+    from app.lens46 import build
     if len(code)!=6 or not code.isascii() or not code.isdigit():
         raise HTTPException(422, "请输入六位证券代码")
     sym = ("sh" if code.startswith("6") else "bj" if code.startswith(("4","8","92")) else "sz")+code
@@ -70,7 +71,7 @@ def overview(code: str, db: Session = Depends(get_db)):
                 start=prices[-1].trade_date if prices else None,
                 end=prices[0].trade_date if prices else None,
                 asOf=series["days"][-1] if series["days"] else None,perf=perf,
-                warnings=series["warnings"])
+                warnings=series["warnings"],**({"lens":build(db,sym,series,asset,industry)} if lens else {}))
 
 
 _lock = threading.Lock()

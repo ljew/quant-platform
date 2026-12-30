@@ -1,0 +1,30 @@
+.studio .st-body.home15,.studio .st-body.result22{width:min(810px,92vw);gap:14px}
+.studio .home15 .start27{display:contents}
+.studio .home15 .start27 h1{order:-14;margin-top:5vh}
+.studio .home15 .start27 p{order:-13;margin:-6px 0 8px}
+.studio .home15 .start27>div{order:-10;display:flex;gap:8px;flex-wrap:wrap}
+.studio .home15 .start27 button{display:flex;align-items:center;gap:8px;background:transparent;border-radius:20px;padding:8px 13px}
+.studio .home15 .start27 button b{font-weight:400;font-size:13px}
+.start27 button i{color:var(--v9)}
+.studio .question29{order:-8;display:flex;align-items:center;gap:16px}
+.studio .question29 h2{font-size:17px;line-height:1.5;overflow-wrap:anywhere;margin:0}
+.studio .question29 button,.studio .simple29 .ai29{flex:none;color:var(--v9);background:none;border:none;padding:6px 0;font-size:14px}
+.studio .result22 .answer27{padding:22px 24px}
+.studio .result22 .answer27 p.warn,.answer27 [role=alert]{color:var(--v8-warn)}
+.studio .result22 .simple29{order:-5;background:none;padding:0 3px;border:none}
+.studio .simple29 .ai29{float:right}
+.studio .simple29 header{margin:0 0 8px}
+.studio .simple29 header span{font-size:15px}
+.studio .simple29 .log29,.studio .more29{margin:0;padding:0;border:none;background:none}
+.studio .log29>summary,.studio .more29>summary{font-size:14px;cursor:pointer;color:var(--muted);padding:7px 0;width:fit-content}
+.studio .stack29{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);clear:both;padding:14px 0}
+.studio .result22>form{padding:12px 16px}
+.studio .result22>form textarea{height:46px}
+.studio .result22>form[hidden]{display:none}
+.studio .st-body>form footer button:first-child{background:none;border:none;color:var(--muted);padding-left:0;font-size:13px}
+.studio .more29{order:5;border-top:1px solid var(--border);padding-top:10px;margin-top:6px}
+@media(max-width:650px){.studio .home15 .start27 h1{margin-top:1vh}.studio .result22 .answer27{padding:15px}.studio .question29{gap:8px}.studio .question29 h2{font-size:15px}.studio .home15 .start27 button{width:100%;justify-content:space-between}.studio .simple29 .ai29,.studio .log29>summary{font-size:13px}}
+.studio .from31{order:-14;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 14px;border-radius:10px;background:var(--v8-tint);font-size:14px}
+.studio .from31 span{flex:1;min-width:150px}
+.studio .from31 button{padding:5px 9px}
+.rotation .rot-panels a[href="#ai"]{display:block;text-align:right;margin:8px 0;color:var(--v9)}

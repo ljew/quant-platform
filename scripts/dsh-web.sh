@@ -35,6 +35,7 @@ PUBLIC_URL="http://localhost:8000/agent/"
 
 case "${1:-start}" in
   start)
+    python3 "$HOME/quant-platform/agent/registry30.py" || echo "DSH 配置清单未更新"
     if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
       echo "量化智能体已在 :$PORT 运行"
       exit 0

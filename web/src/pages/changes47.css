@@ -1,0 +1,27 @@
+.changes47{order:-10;padding:15px 18px;background:var(--card);border:1px solid var(--border);border-radius:14px;grid-column:1/-1;line-height:1.65;font-size:14px;min-width:0}
+.ch47item,.ch47head,.ch47foot,.track47>div{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.ch47head strong{font-size:16px}
+.ch47head small,.ch47foot small{margin-right:auto}
+.ch47foot{margin-top:6px}
+.ch47item{padding:9px 0;border-bottom:1px solid var(--border)}
+.ch47item details{flex:1;min-width:135px;overflow-wrap:anywhere}
+.changes47 small,.ch47item details div{color:var(--muted);font-size:13px}
+.changes47 summary,.track47 summary{cursor:pointer}
+.ch47item details div{padding:3px 0 0 15px}
+.changes47 button,.lens46 .track47 button{background:transparent;color:var(--v9,#5186ed);border:1px solid var(--border);padding:5px 9px;border-radius:8px;cursor:pointer;font-size:13px}
+.changes47 button:hover,.lens46 .track47 button:hover{background:#365cc5;color:white}
+.track47{padding-top:9px;border-top:1px solid var(--border)}
+.track47 details{margin-top:6px}
+.changes47 .ch47item{align-items:flex-start}
+.changes47 .ch47item summary{padding:4px 0}
+.changes47 .signal47{display:inline-block;width:7px;height:7px;margin:0 7px 2px 2px;border-radius:50%;background:#8190a4}
+.changes47 .level4,.changes47 .level3,.changes47 .level2{background:#edab4f}
+.changes47 .level1{background:#8585eb}
+.changes47 .ch47item details .actions47,.compare47{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.studio .changes47 .actions47 button{width:auto;display:inline-flex;padding:3px 6px;border:none;color:var(--muted);background:none}
+.ch47item details div.compare47,.compare47{padding:8px 0 6px;gap:8px}
+.compare47 span{padding:6px 12px;min-width:95px;border-radius:9px;background:#7886d818;font-size:12px}
+.compare47 span b{display:block;color:var(--text);font-size:19px;font-variant-numeric:tabular-nums}
+.changes47 .ch47item>button{color:var(--ink,var(--v9));background:#798ae51a}
+.changes47 .ch47item>button:hover{background:#365cc5;color:white}
+@media(max-width:620px){.ch47item details[open]{flex-basis:100%}.changes47{padding:12px}.ch47item details div{padding-left:0}}

@@ -253,6 +253,10 @@ def start():
         return
     if os.getenv("QUANT_SCHEDULERS","1")!="0":
         threading.Thread(target=nightly,name="sw20",daemon=True).start()
+        from app.month33 import nightly as monthly_job
+        threading.Thread(target=monthly_job,name="monthly33",daemon=True).start()
+        from app.account37 import nightly as paper_job
+        threading.Thread(target=paper_job,name="paper37",daemon=True).start()
 
 
 if __name__=="__main__":

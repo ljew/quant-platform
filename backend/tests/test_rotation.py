@@ -43,6 +43,8 @@ def test_data(api):
     url = "/api/v1/rotation"
     body = c.get(url).json()
     assert len(body["rows"]) == 31 and len(body["dates"]) == 61
+    long = c.get(url+"?period=120").json()
+    assert len(long["dates"])==len(long["rows"][0]["series"])==121
     first = body["rows"][0]
     assert first["rank"] == 1 and first["above"] and first["delta"] == 0
     assert first["returns"]["20"] == pytest.approx((100+129*31)/(100+109*31)-1)

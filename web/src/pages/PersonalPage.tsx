@@ -1,3 +1,4 @@
+import {ask31} from "./bridge31"
 import {publish} from "./cockpitMath";
 import Diagnosis from "./Diagnosis";
 import {useEffect,useState} from "react";
@@ -64,6 +65,12 @@ export default function PersonalPage(){
  },[pos,day,version]);
  const a=analyse(pos,ref);
  const groups=a.sectors.filter(([n])=>!["现金","未穿透"].includes(n));
+ function share(toAI:boolean){
+   if(!ref)return
+   publish({asOf:iso(ref.days[a.ids[a.ids.length-1]]),query:day,demo,beta:a.mb,unknown:a.unknown,total:a.total,weights:groups,codes:pos.filter(p=>p.kind==="股票").map(p=>p.code)})
+   if(toAI)ask31("personal",{page:"personal",label:(demo?"示例组合":"个人组合")+" · "+day+" · 本地核对",prompt:"检查我的持仓基本面是否走弱"})
+   else location.hash="desk"
+ }
  const exposure=industry==="全部非现金"?1-a.cash:groups.find(([n])=>n===industry)?.[1]??0;
  const reverse=a.shocks.every(x=>x!=null&&x*target<=100);
  const hits=(brief?.items??[]).filter(x=>(x.tickers??[]).some(t=>pos.some(p=>p.kind==="股票"&&((t.match(/(?<!\d)\d{6}(?!\d)/g)??([] as string[])).includes(p.code)||p.name===t))));
@@ -87,7 +94,7 @@ export default function PersonalPage(){
   {!!pos.length&&<>
    <div className="pc-line"><b>{demo?"示例持仓 · 金额虚构":"已导入持仓"} · {pos.length} 项</b>
     <div className="pc-actions">行情截至 <input aria-label="行情截至" type="date" max={localDate()} value={day} onChange={e=>{if(e.target.value&&e.target.value<=localDate()){date(e.target.value);focus("全部非现金")}}}/>
-     {ref&&<button onClick={()=>{publish({asOf:iso(ref.days[a.ids[a.ids.length-1]]),query:day,demo,beta:a.mb,unknown:a.unknown,total:a.total,weights:groups,codes:pos.filter(p=>p.kind==="股票").map(p=>p.code)});window.location.hash="desk"}}>带摘要回首页</button>}
+     {ref&&<><button onClick={()=>share(false)}>带摘要回首页</button><button onClick={()=>share(true)}>带摘要问 AI</button></>}
      <button onClick={()=>refresh(version+1)}>重新读取</button><button onClick={()=>usePositions([])}>清空持仓</button></div></div>
    <div className="pc-grid">{[["总市值",cash(a.total)],["持仓浮盈亏",cash(a.pnl)],["非现金占比",pct(1-a.cash)],["沪深300 Beta",num(a.mb)],["年化波动",pct(a.vol)]].map(([k,v])=><section key={k}><small>{k}</small><strong>{v}</strong></section>)}</div>
    <small>{loading?"读取中…":(ref?.warnings??[]).join(" ")} 行情共同样本 {a.ids.length} 日 · {iso(ref?.days[a.ids[0]])} 至 {iso(ref?.days[a.ids[a.ids.length-1]])}。不足 60 日不计算组合统计。金额来自文件，切换日期不会重估市值。</small>

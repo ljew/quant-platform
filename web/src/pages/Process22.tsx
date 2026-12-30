@@ -12,7 +12,7 @@ function jump(selector:string){
   el?.focus({preventScroll:true})
 }
 
-export default function Process22({run,busy,model,start,launch,retry,blocked}:{run:Run;busy:boolean;model:boolean;start:number;launch:()=>void;retry:(role:Run["pieces"][number]["role"])=>void;blocked:boolean}){
+export default function Process22({children,run,busy,model,start,launch,retry,blocked}:{children?:import("react").ReactNode;run:Run;busy:boolean;model:boolean;start:number;launch:()=>void;retry:(role:Run["pieces"][number]["role"])=>void;blocked:boolean}){
   const [,tick]=useState(0)
   useEffect(()=>{
     if(!busy)return
@@ -41,16 +41,18 @@ export default function Process22({run,busy,model,start,launch,retry,blocked}:{r
   const active=model?pending.map(name=>name+"执行中").join(" · ")||(facts?"等待复核结果":"重新核对证据"):done+missing.length<run.pieces.length?"读取本地数据":"交叉核对"
   const label=busy?active:run.reviewError?"连接中断":facts?.summary?incomplete?"部分汇总":"汇总完成":incomplete?"部分完成":facts?.calls?"未形成汇总":"本地核对完成"
   const [id,select]=useState("")
+  const [seen,load]=useState(false)
   const evidence=id&&facts?.evidence[id]
   const badge=(key:string)=><button className="p22-chip" type="button" key={key} aria-pressed={id===key} onClick={()=>select(id===key?"":key)}>{key} · {facts?.evidence[key]?.name||"证据"}</button>
-  return <section className="p22" aria-label="研究过程">
-    <header><b>研究过程</b><span role="status" className={busy?"working":incomplete?"warn":""}>{label}</span>
-
-      <small>{busy?duration(Math.round(performance.now()-start)):run.time}</small></header>
-    {!busy&&<footer><small>{facts?.summary?"汇总及引用见下方研究备忘":run.modelMs!=null?"本轮未生成完整备忘":available.length?"深入分析将调用模型，确认后可能计费。":"仅本地查询"}</small>
-      {facts?.summary&&<button onClick={()=>jump(".studio .director")}>查看备忘 ↓</button>}
-      {!busy&&<button onClick={()=>{jump(".studio form");document.querySelector<HTMLTextAreaElement>(".studio form textarea")?.focus()}}>继续提问</button>}
-      {!!available.length&&<button className="st-primary" disabled={blocked} onClick={launch}>{run.modelMs!=null?"重新复核":run.goal==="多空辩论"?"启动多空辩论 · 3 个角色":"让 AI 深入分析"}</button>}</footer>}
+  const recent=events[events.length-1]
+  const working=recent?.kind==="tool"&&recent.ms==null?recent.name:run.actions?.find(x=>x.ms==null&&!x.result&&!x.error)?.name||active
+  return <section className="p22 simple29" aria-label="研究过程">
+    {busy&&<header><span role="status" className="working">{working}</span><small>{duration(Math.round(performance.now()-start))}</small></header>}
+    {run.reviewError&&<p className="warn">{run.reviewError} 请先核对用量。</p>}
+    {!busy&&!run.origin?.historical&&!!available.length&&<button className="ai29" disabled={blocked} onClick={launch}>{run.modelMs!=null?"重新复核":run.goal==="多空辩论"?"启动多空辩论":"让 AI 深入分析"}</button>}
+    <details className="log29" onToggle={e=>{if(e.currentTarget.open)load(true)}}><summary>{busy?"查看实时步骤":"查看过程与依据"}{!busy&&incomplete?" · 部分未完成":""}</summary>
+    {seen&&<div className="stack29">
+    <small>{label}　{run.time}</small>
     <Trail23 run={run} facts={facts} busy={busy} model={model} attempts={attempts} badge={badge}/>
     <div className="p22-list">{run.pieces.map(p=>p.error?
       <button key={p.role} disabled={busy} onClick={()=>retry(p.role)}>重试 · {teams[p.role]}</button>:
@@ -60,6 +62,7 @@ export default function Process22({run,busy,model,start,launch,retry,blocked}:{r
       <header><b>{id} · {evidence.name}</b><button onClick={()=>select("")}>关闭</button></header>
       <p>{evidence.date}　{teams[evidence.role]}</p><pre>{JSON.stringify(evidence.value,null,2)}</pre>
     </dialog>}
-    {run.reviewError&&<p className="warn">{run.reviewError} 中断不代表模型已停止，请先核对用量。</p>}
+    {children}
+    </div>}</details>
   </section>
 }

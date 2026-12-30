@@ -1,0 +1,28 @@
+.studio .st-body.home15,.studio .st-body.result22{width:min(748px,91vw);gap:14px}
+.hero48{order:-14;text-align:center;padding:clamp(42px,13vh,155px) 0 13px}
+.hero48 svg{color:var(--v9)}
+.hero48 h1{margin:3px 0;font-size:clamp(25px,3vw,32px);letter-spacing:.015em;font-weight:600}
+.studio .st-body>form{padding:16px 18px 13px;border:1px solid var(--border);border-radius:21px;box-shadow:0 6px 30px #493b860e}
+.studio .st-body>form:focus-within{border-color:var(--v9)}
+.studio .st-body>form textarea{height:66px;resize:vertical;display:block;line-height:1.65}
+.studio .st-body.result22>form textarea{height:42px}
+.studio .st-body>form .st-primary{padding:8px 18px;border-radius:20px;font-size:14px}
+.ideas48,.nav48{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px}
+.ideas48{order:-10}
+.studio .ideas48 button{background:transparent;font-size:13px;color:var(--muted);padding:6px 11px;border-radius:18px}
+.nav48{order:1;margin-top:10px;gap:18px}
+.studio .nav48>button{order:0;background:none;border:0;font-size:13px;color:var(--muted);padding:4px 0}
+.studio .nav48>button:is(:hover,[aria-expanded=true]),.studio .ideas48 button:hover{color:var(--v9)}
+.panel48{order:2;min-width:0}
+.studio .past48>button{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);background:transparent;padding:10px;gap:10px;overflow-wrap:anywhere}
+.past48 small{white-space:nowrap}
+.studio .more29{margin-top:0;border:0;padding:0}
+.studio .more29>summary{text-align:center;color:var(--muted);font-size:13px;cursor:pointer}
+.studio .answer27>.stats48{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.stats48>div{font-size:13px;color:var(--muted);padding:8px 10px;background:#8580cc11;border-radius:10px}
+.stats48 b{display:block;color:var(--text);font-size:17px}
+.lens48{margin-top:10px}
+.lens48>summary{cursor:pointer;font-size:13px;color:var(--v9)}
+.studio .result22 .answer27{background:var(--card);padding:18px}
+.studio .question29 h2{font-size:15px}
+@media(max-width:620px){.ideas48{flex-direction:column;align-items:flex-start;gap:3px}.studio .ideas48 button{border:none;padding:4px 8px}.hero48{padding-top:6vh}.stats48>div{padding:6px;font-size:12px}.stats48 b{font-size:15px}.nav48{gap:13px}.studio .result22 .answer27{padding:13px}}

@@ -4,6 +4,7 @@ import DeskPage from "./pages/DeskPage";
 import TodayPage from "./pages/TodayPage";
 import "./terminal.css";
 import "./dual.css";
+import {pick,type Context31} from "./pages/bridge31"
 const Studio = lazy(() => import("./pages/Studio"));
 import { useTheme } from "./theme";
 
@@ -30,7 +31,6 @@ const NewsHubPage = lazy(() => import("./pages/NewsHubPage"));
 const MarketHubPage = lazy(() => import("./pages/MarketHubPage"));
 const AgentPortalPage = lazy(() => import("./pages/AgentPortalPage"));
 const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
-const DataCenterPage = lazy(() => import("./pages/DataCenterPage"));
 
 /**
  * 重构 v2.1：13 个二级 Tab → 9 个（2026-10-08 精简）。
@@ -89,8 +89,9 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
     // 删掉会真丢功能，所以留着，位置降到最后一个。
     { key: "auto", label: "自动研究" },
   ] },
-  // 新数据中心（2026-12-27）：~/quant-data 新中心（宿主 :8100）走同域 /datacenter/ 反代嵌进来，
-  // 一个入口进「问数 / 总览」等全部新中心页面；上方旧「数据中心」hub 的历史页面保留。
+  // 新数据中心（2026-12-29 修订）：问数 / 总览不再 iframe 嵌入，菜单点击直接整页打开
+  // /datacenter/#ask、/datacenter/#overview（同域反代到宿主 :8100，见 backend/app/routers/datacenter.py）。
+  // 这里的 tab 仅用于「全部功能」目录和旧链接 #ask / #dc 的兜底跳转。
   { key: "lake", label: "新数据中心", icon: "◈", tabs: [
     { key: "ask", label: "问数" },
     { key: "dc", label: "总览" },
@@ -159,11 +160,20 @@ function initialNav(): Nav {
   return {hub:"today",sub:"desk"}
 }
 
+/** 新数据中心独立页面地址（宿主 :8100 经 /datacenter/ 反代，整页打开，不嵌 iframe）。 */
+const LAKE_URLS: Record<string, string> = { ask: "/datacenter/#ask", dc: "/datacenter/#overview" };
+
+/** 旧 #ask / #dc 链接的兜底：整页跳到新中心对应页面。 */
+function LakeRedirect({ to }: { to: string }) {
+  useEffect(() => { window.location.replace(to); }, [to]);
+  return <div role="status" style={{ padding: 36 }}>正在打开…</div>;
+}
+
 function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: string }) {
   switch (sub) {
     case "desk": return <DeskPage />;
     case "assistant": return <AssistantPage />;
-    case "equity": return <EquityPage key={inner} initial={inner} />;
+    case "equity": return <EquityPage key={String(id)+inner} initial={inner} range={id} />;
     case "today": return <TodayPage />;
     case "news": return <NewsHubPage />;
     case "market": return <MarketHubPage />;
@@ -183,8 +193,8 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
     case "monitor": return <MonitorPage />;
     case "jobs": return <JobCenterPage />;
     case "auto": return <AutoResearchHubPage />;
-    case "ask": return <DataCenterPage page="ask" />;
-    case "dc": return <DataCenterPage page="overview" />;
+    case "ask": return <LakeRedirect to={LAKE_URLS.ask} />;
+    case "dc": return <LakeRedirect to={LAKE_URLS.dc} />;
     case "agent": return <AgentPortalPage cardId={id} />;
     case "approvals": return <ApprovalsPage />;
     default: return null;
@@ -218,7 +228,7 @@ function Directory({sub,tspUrl,close}:{sub:string;tspUrl:string;close:()=>void})
         onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing&&q)ref.current?.querySelector("a")?.click()}}/>
         <button onClick={()=>ref.current?.close()} aria-label="关闭目录">×</button></header>
         {!groups.length&&<p>未找到功能，请换个关键词。</p>}
-        {groups.map(g=><section key={g.key}><b>{g.label}</b><div>{g.tabs.map(t=><a key={t.key} href={g.key==="help"?t.key:"#"+t.key}
+        {groups.map(g=><section key={g.key}><b>{g.label}</b><div>{g.tabs.map(t=><a key={t.key} href={g.key==="help"?t.key:(g.key==="lake"?LAKE_URLS[t.key]:"#"+t.key)}
           target={g.key==="help"?"_blank":undefined} rel="noreferrer" aria-current={sub===t.key?"page":undefined}
           onClick={()=>{ref.current?.close();close()}}>{t.key==="strategy-overview"?"策略总览":t.key==="paper"?"模拟组合":t.label}</a>)}</div></section>)}
       </div>
@@ -229,16 +239,24 @@ export default function App() {
   const [{ hub, sub, id, inner }, setNav] = useState<Nav>(initialNav);
   const {mode,toggle}=useTheme()
   const ai=sub==="ai"
+  const [handoff,send]=useState<Context31>()
+  const [kept,keep]=useState<Nav>()
+  const classic=ai?kept:{hub,sub,id,inner}
   const [back,remember]=useState("desk")
   const [started,visit]=useState(ai)
   useEffect(()=>{
     if(ai)visit(true)
-    else remember(sub+(id||inner?"/"+(id||0):"")+(inner?"/"+inner:""))
+    else {keep(["rotation","equity"].includes(sub)?{hub,sub,id,inner}:undefined);remember(sub+(id||inner?"/"+(id||0):"")+(inner?"/"+inner:""))}
     try{localStorage.setItem("quant.entry",ai?"ai":"classic")}catch{}
   },[ai,sub,id,inner])
+  useEffect(()=>{
+    const receive=(e:Event)=>send((e as CustomEvent<Context31>).detail)
+    window.addEventListener("desk-handoff",receive)
+    return ()=>window.removeEventListener("desk-handoff",receive)
+  },[])
   const modes=<div className="dual-switch" aria-label="工作方式">
     <a href={"#"+(ai?back:sub)} aria-current={!ai?"page":undefined} onClick={e=>{if(!ai)e.preventDefault()}}>古法投研</a>
-    <a href="#ai" aria-current={ai?"page":undefined}>✧ AI 投研</a>
+    <a href="#ai" onClick={()=>{if(!ai)send(pick(sub))}} aria-current={ai?"page":undefined}>✧ AI 投研</a>
   </div>
   const [compact,fold]=useState(false)
   const [drawer,open]=useState(false)
@@ -285,7 +303,7 @@ export default function App() {
       // 跳到的目标正好是当前页时状态没变、副作用不跑，地址栏就停在旧名上。
       const canonical = hit.id
         ? `${hit.sub}/${hit.id}${hit.inner ? `/${hit.inner}` : ""}`
-        : hit.sub;
+        : hit.inner?hit.sub+"/0/"+hit.inner:hit.sub;
       if (raw !== canonical) {
         window.history.replaceState(null, "", `#${canonical}`);
       }
@@ -302,18 +320,18 @@ export default function App() {
 
   return <>
     {(ai||started)&&<div hidden={!ai}>
-      <Suspense fallback={<p>载入研究工作区…</p>}><Studio modes={modes} toggle={toggle} dark={mode==="dark"}/></Suspense>
+      <Suspense fallback={<p>载入研究工作区…</p>}><Studio handoff={handoff} modes={modes} toggle={toggle} dark={mode==="dark"}/></Suspense>
     </div>}
-    {!ai&&<div className={"terminal"+(compact?" compact":"")+(drawer?" drawer":"")}>
+    {classic&&<div style={ai?{display:"none"}:undefined} className={"terminal"+(compact?" compact":"")+(drawer?" drawer":"")}>
     {drawer&&<button className="v8-mask" aria-label="关闭菜单" onClick={()=>open(false)}/>}
     <div className="v8-side">
       <div className="v8-brand"><b>◩</b><strong>Quant Desk</strong><button aria-label="折叠导航" onClick={()=>fold(!compact)}>{compact?"›":"‹"}</button></div>
       <nav aria-label="常用功能">
-        {primary.map(([key,label,icon])=><a key={key} href={"#"+key} title={label} aria-label={label} onClick={()=>open(false)} aria-current={sub===key?"page":undefined}><i>{icon}</i><span>{label}</span></a>)}
+        {primary.map(([key,label,icon])=><a key={key} href={key==="ask"?"/datacenter/#ask":"#"+key} title={label} aria-label={label} onClick={()=>open(false)} aria-current={sub===key?"page":undefined}><i>{icon}</i><span>{label}</span></a>)}
         <Directory sub={sub} tspUrl={tspUrl} close={()=>open(false)}/>
       </nav>
       <a href="#datahealth" title="数据健康" aria-label="数据健康" aria-current={sub==="datahealth"?"page":undefined} onClick={()=>open(false)}><i>◎</i><span>数据健康</span></a>
-      <button className="v8-mode" onClick={toggle} aria-label="切换主题">{mode==="dark"?"☼":"☾"} <span>{mode==="dark"?"浅色模式":"暗色模式"}　·　V28</span></button>
+      <button className="v8-mode" onClick={toggle} aria-label="切换主题">{mode==="dark"?"☼":"☾"} <span>{mode==="dark"?"浅色模式":"暗色模式"}　·　V48</span></button>
     </div>
     <main>
       <div className="v8-top">
@@ -324,7 +342,7 @@ export default function App() {
 
       </div>
       <Suspense fallback={<div role="status" style={{padding:36}}>页面加载中…</div>}>
-        <HubContent sub={sub} id={id} inner={inner}/>
+        <HubContent sub={classic.sub} id={classic.id} inner={classic.inner}/>
       </Suspense>
     </main>
   </div>}

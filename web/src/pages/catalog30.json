@@ -1,0 +1,62 @@
+[
+  {
+    "id": "mcp-quant",
+    "kind": "mcp",
+    "on": true
+  },
+  {
+    "id": "mcp-horizon",
+    "kind": "mcp",
+    "on": true
+  },
+  {
+    "id": "mcp-tsp",
+    "kind": "mcp",
+    "on": true
+  },
+  {
+    "id": "preset-strategy-researcher",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-risk",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-data-eng",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-news",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-ops",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-factor",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-portfolio",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-trader",
+    "kind": "agent",
+    "on": true
+  },
+  {
+    "id": "preset-standard",
+    "kind": "agent",
+    "on": true
+  }
+]

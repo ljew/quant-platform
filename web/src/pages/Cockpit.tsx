@@ -33,7 +33,7 @@ export default function Cockpit({board,day,news,rev}:{board?:{rows:Sector[];asOf
   },[symbols,rev])
   function store(next:string[]){
     update(next);warn("")
-    try{localStorage.setItem(key,JSON.stringify(next))}catch{warn("自选仅本次有效，浏览器存储不可用")}
+    try{localStorage.setItem(key,JSON.stringify(next));window.dispatchEvent(new Event("watch47"))}catch{warn("自选仅本次有效，浏览器存储不可用")}
   }
   function add(v:string){
     if(!v||watch.includes(v))return

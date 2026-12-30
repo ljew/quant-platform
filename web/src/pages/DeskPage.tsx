@@ -1,3 +1,4 @@
+import Changes47 from "./ResearchChanges47"
 import {Health,Trend,type Check,type Line} from "./Health20"
 import {recent} from "./deskMath"
 import Cockpit from "./Cockpit";
@@ -118,6 +119,7 @@ export default function DeskPage(){
       <div className="qd-line"><a href="#datahealth">{incomplete?"检查数据覆盖":new Set(dates).size>1?"数据日期不一致":"行业、信号与组合日期一致"}</a><button onClick={()=>reload(x=>x+1)}>刷新总览</button><button aria-pressed={editing} onClick={()=>configure(!editing)}>自定义布局</button></div>
     </div>
     <Health refresh={()=>reload(x=>x+1)} q={fixed.data?.quality} rows={fixed.data?.rows} error={fixed.error}/>
+    <Changes47 board={fixed.data} tick={rev}/>
     {editing&&<section className="v8-settings">{panels.map((p,i)=><label key={p}>
       <input type="checkbox" checked={!hidden.includes(i)} onChange={()=>layout(hidden.includes(i)?hidden.filter(n=>n!==i):[...hidden,i])}/>{p}</label>)}
       <button onClick={()=>layout([2,3,5])}>精简布局</button><button onClick={()=>layout([])}>显示全部</button><button onClick={()=>configure(false)}>完成</button></section>}

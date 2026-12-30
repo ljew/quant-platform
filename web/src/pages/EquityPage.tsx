@@ -1,10 +1,12 @@
+import Lens46,{summary46,type Snapshot} from "./Lens46"
 import {useEffect,useState} from "react"
 import {get,post,newsApi,type NewsItem} from "../api/client"
 import {localDate} from "../utils/date"
 import "./equity.css"
+import {offer,ask31} from "./bridge31"
 type N=number|null
 type Ratio={value:N;rank:N;n:number}
-type Data={code:string;name:string;industry:string|null;asOf:string|null;start:string|null;end:string|null;pe:Ratio;pb:Ratio;warnings:string[];
+type Data=Snapshot&{code:string;name:string;industry:string|null;asOf:string|null;start:string|null;end:string|null;pe:Ratio;pb:Ratio;warnings:string[];
   facts:{end:string;published:string;roe:N;cash:N;capex:N}[];
   growth:{end:string;revenue:N;profit:N;roe:N}[];
   perf:{days:number;stock:N;sector:N;market:N}[]}
@@ -22,7 +24,7 @@ function Table({head,rows}:{head:string[];rows:(string|number)[][]}){
   return rows.length?<div className="eq-scroll"><table><thead><tr>{head.map(h=><th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.map((r,i)=><tr key={i}>{r.map((x,j)=><td key={j}>{x}</td>)}</tr>)}</tbody></table></div>:<p>本地暂无记录</p>
 }
-export default function EquityPage({initial}:{initial?:string}){
+export default function EquityPage({initial,range=20}:{initial?:string;range?:number}){
   const code=initial&&/^\d{6}$/.test(initial)?initial:"688166"
   const key="quant.thesis."+code
   const [input,edit]=useState(code),[rev,refresh]=useState(0)
@@ -31,14 +33,18 @@ export default function EquityPage({initial}:{initial?:string}){
   const [news,feed]=useState<NewsItem[]>(),[ann,only]=useState(false),[reading,read]=useState(false)
   const [notes,write]=useState(()=>notesFor(key)),[local,warn]=useState(true)
   const [ai,report]=useState(""),[msg,status]=useState(""),[busy,wait]=useState(false)
+  const [period,choose]=useState([5,20,60,120].includes(range)?range:20)
   const url="/equity/"+code
   useEffect(()=>{
     let live=true
     set(undefined);load(undefined);fail(false);error("");report("");status("");feed(undefined)
-    get<Data>(url).then(v=>{if(live)set(v)}).catch(e=>{if(live)error(String(e.message))})
+    get<Data>(url+"?lens=true").then(v=>{if(live)set(v)}).catch(e=>{if(live)error(String(e.message))})
     get<Coverage>(url+"/funds").then(v=>{if(live)load(v)}).catch(()=>{if(live)fail(true)})
     return ()=>{live=false}
   },[url,rev])
+  useEffect(()=>{
+    if(d)return offer({page:"equity",prompt:code+"近"+period+"日跑赢所属行业了吗？",label:d.name+" · "+code+" · "+iso(d.asOf),day:d.asOf?iso(d.asOf):undefined})
+  },[d,code,period])
   function save(i:number,s:string){
     const v=notes.map((x,j)=>i===j?s:x);write(v)
     try{localStorage.setItem(key,JSON.stringify(v));warn(true)}catch{warn(false)}
@@ -58,6 +64,7 @@ export default function EquityPage({initial}:{initial?:string}){
   function download(){
     if(!d)return
     const lines=["# "+d.name+" "+code+" · "+localDate(),"行业 "+(d.industry||"未映射")+" · 行情基准日 "+iso(d.asOf),
+      summary46(d,period),
       ...d.perf.map(p=>p.days+" 日个股 "+pct(p.stock)+" / 行业 "+pct(p.sector)+" / 沪深300 "+pct(p.market)),
       "估值 "+d.start+" 至 "+d.end+" · PE "+fmt(d.pe.value)+" 分位 "+pct(d.pe.rank)+" · PB "+fmt(d.pb.value)+" 分位 "+pct(d.pb.rank),
       "## 财务数据",...d.facts.map(x=>x.end+" 公告 "+x.published+" ROE "+fmt(x.roe,1,"%")+" 经营现金流（元）"+fmt(x.cash)+" 资本开支（元）"+fmt(x.capex)),
@@ -70,12 +77,13 @@ export default function EquityPage({initial}:{initial?:string}){
     a.download=code+"-研究底稿-"+localDate()+".md";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
   }
   return <div className="eq">
-    <form onSubmit={e=>{e.preventDefault();if(input===code)refresh(x=>x+1);else window.location.hash="equity/0/"+input}}>
+    <form onSubmit={e=>{e.preventDefault();if(input===code)refresh(x=>x+1);else window.location.hash="equity/"+period+"/"+input}}>
       <h2>个股深度研究</h2><input aria-label="股票代码" pattern="[0-9]{6}" maxLength={6} required value={input} onChange={e=>edit(e.target.value)}/>
       <button disabled={busy||reading}>查询</button><button type="button" disabled={!d} onClick={download}>导出研究底稿</button></form>
     {!d?<section>{err||"读取本地行情与财务记录…"}</section>:<>
       <section><header><h2>{d.name} <small>{code}　{d.industry||"行业未映射"}</small></h2><small>行情对齐日 {iso(d.asOf)}　·　估值 {d.end||"—"}</small></header>
-      <div className="eq-strip">{[["20 日涨跌",pct(d.perf[1].stock)],["相对行业",fmt(gap(d.perf[1].stock,d.perf[1].sector),100," 个百分点")],["市盈率 TTM",fmt(d.pe.value)],["市净率",fmt(d.pb.value)]].map(([k,v])=><div key={k}>{k}<strong>{v}</strong></div>)}</div>
+      <div className="eq-strip">{[[period+" 日涨跌",pct(d.perf.find(v=>v.days===period)?.stock)],["沪深300 · "+period+" 日",pct(d.perf.find(v=>v.days===period)?.market)],["市盈率 TTM",fmt(d.pe.value)],["市净率",fmt(d.pb.value)]].map(([k,v])=><div key={k}>{k}<strong>{v}</strong></div>)}</div>
+      <Lens46 d={d} n={period} pick={choose} ask={()=>ask31("equity")}/>
       {d.warnings.map(w=><small key={w}>{w}</small>)}</section>
       <section><h3>相对强弱</h3><Table head={["交易日","复权涨跌","申万行业","沪深300","超行业 (百分点)"]} rows={d.perf.map(p=>[p.days,pct(p.stock),pct(p.sector),pct(p.market),fmt(gap(p.stock,p.sector),100)])}/>
       <small>按沪深 300 交易日对齐，全区间完整才计算。行业使用当前分类。</small></section>
