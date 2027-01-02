@@ -19,6 +19,10 @@ LOG="$LOG_DIR/docker-guard.log"
 mkdir -p "$LOG_DIR" 2>/dev/null
 say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$LOG" 2>/dev/null; }
 
+# 顺带续一次夜间保活（每 300s 一次；etl_keepawake.sh 只续 420s 小杯 caffeinate，
+# 无任务且不在夜间窗口就自动过期释放）。后台跑，不拖慢端口探测。
+/bin/sh "$HOME/quant-platform/scripts/etl_keepawake.sh" >/dev/null 2>&1 &
+
 port_up() {
   /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1
 }
