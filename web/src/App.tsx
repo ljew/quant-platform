@@ -95,6 +95,7 @@ const HUBS: { key: HubKey; label: string; icon: string; tabs: { key: string; lab
   { key: "lake", label: "新数据中心", icon: "◈", tabs: [
     { key: "ask", label: "问数" },
     { key: "dc", label: "总览" },
+    { key: "glance", label: "数据全景" },
   ] },
   // 智能体：不是第 5 个工作台，是「谁干活」那一层（设计文档 05 节）。
   // 单 tab，用同域反代把 dsh 嵌进来 —— 补上「两个平台一个入口」的最后一块。
@@ -161,7 +162,12 @@ function initialNav(): Nav {
 }
 
 /** 新数据中心独立页面地址（宿主 :8100 经 /datacenter/ 反代，整页打开，不嵌 iframe）。 */
-const LAKE_URLS: Record<string, string> = { ask: "/datacenter/#ask", dc: "/datacenter/#overview" };
+const LAKE_URLS: Record<string, string> = {
+  ask: "/datacenter/#ask",
+  dc: "/datacenter/#overview",
+  // 数据全景：quant-data 的独立静态页（web/public/dashboard.html，经 /datacenter/ 反代同域打开）
+  glance: "/datacenter/dashboard.html",
+};
 
 /** 旧 #ask / #dc 链接的兜底：整页跳到新中心对应页面。 */
 function LakeRedirect({ to }: { to: string }) {
@@ -195,6 +201,7 @@ function HubContent({ sub, id, inner }: { sub: string; id?: number; inner?: stri
     case "auto": return <AutoResearchHubPage />;
     case "ask": return <LakeRedirect to={LAKE_URLS.ask} />;
     case "dc": return <LakeRedirect to={LAKE_URLS.dc} />;
+    case "glance": return <LakeRedirect to={LAKE_URLS.glance} />;
     case "agent": return <AgentPortalPage cardId={id} />;
     case "approvals": return <ApprovalsPage />;
     default: return null;
