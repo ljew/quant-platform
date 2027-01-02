@@ -101,6 +101,9 @@ def test_worker(tmp_path,monkeypatch):
     monkeypatch.setattr(s,"SessionLocal",sessionmaker(bind=engine))
     monkeypatch.setattr(s,"report",lambda *a:("已生成","测试"))
     monkeypatch.setenv("QUANT_SCHEDULERS","1")
+    # compat 模式下旧 API 进程不起线程、由 legacy_biz_daemon 代起：本用例直接测 worker
+    # 线程本身，需模拟 daemon 进程身份（否则 compat_skip_daemon 提前 return）。
+    monkeypatch.setenv("QUANT_BIZ_DAEMON","1")
     monkeypatch.setattr(s,"_thread",None)
     monkeypatch.setattr(s,"_pulse",None)
     try:
