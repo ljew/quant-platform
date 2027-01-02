@@ -321,13 +321,17 @@ def _load_states() -> dict[str, dict]:
 
 
 def _today_run(stage: str) -> dict | None:
+    return _day_run(stage, _today())
+
+
+def _day_run(stage: str, day: str) -> dict | None:
     con = _conn()
     try:
         row = con.execute(
             "SELECT stage,run_date,status,trigger,started_at,finished_at,duration_sec,"
             "rows,detail,error,attempts,pid,heartbeat_at FROM fund_pipeline_runs "
             "WHERE stage=? AND run_date=?",
-            (stage, _today()),
+            (stage, day),
         ).fetchone()
     except Exception:  # noqa: BLE001
         return None
@@ -341,7 +345,8 @@ def _today_run(stage: str) -> dict | None:
     return dict(zip(keys, row))
 
 
-def _done_after_slot(prev: dict | None, hour: int, minute: int) -> bool:
+def _done_after_slot(prev: dict | None, hour: int, minute: int,
+                     day: str | None = None) -> bool:
     """今天这个环节是否已经在**槽位时间之后**成功跑过。
 
     不能只看「今天有没有一条 ok 记录」：白天手动跑一次会写
@@ -358,7 +363,7 @@ def _done_after_slot(prev: dict | None, hour: int, minute: int) -> bool:
     fin = str(prev.get("finished_at") or "")
     if len(fin) < 16:
         return False
-    return fin >= f"{_today()}T{hour:02d}:{minute:02d}"
+    return fin >= f"{day or _today()}T{hour:02d}:{minute:02d}"
 
 
 def _pid_alive(pid: int | None) -> bool:
@@ -391,8 +396,12 @@ def _run_is_dead(run: dict) -> bool:
     return not _pid_alive(run.get("pid"))
 
 
-def _claim(stage: str, trigger: str) -> bool:
-    """抢占式写入 running，返回是否抢到。
+def _claim(stage: str, trigger: str) -> str | None:
+    """抢占式写入 running：成功返回本次记录归属的 run_date，失败返回 None。
+
+    为什么返回日期（2027-01-02）：任务可能跨零点才跑完（夜间休眠/长任务），
+    _heartbeat/_finish 若用「此刻的 _today()」去写，会更新错行、原 run_date 的
+    running 记录永远收不了尾。日期在抢占这一刻定死，整条生命周期都用它。
 
     僵尸判定交给调用方（tick / run_stage 都先过 _run_is_dead），这里只做
     「内存锁 + 落库」。原来的 3 小时 stale 兜底写在 SQL 里的
@@ -401,7 +410,7 @@ def _claim(stage: str, trigger: str) -> bool:
     """
     with _lock:
         if stage in _running:
-            return False
+            return None
         _running.add(stage)
     d = _today()
     con = _conn()
@@ -416,7 +425,7 @@ def _claim(stage: str, trigger: str) -> bool:
                 {"status": prev[0], "pid": prev[1], "heartbeat_at": prev[2],
                  "started_at": prev[3]}):
             _release(stage)
-            return False
+            return None
         cur = con.execute(
             "INSERT INTO fund_pipeline_runs(stage,run_date,status,trigger,started_at,"
             "attempts,pid,heartbeat_at) VALUES (?,?,'running',?,?,1,NULL,?) "
@@ -431,22 +440,22 @@ def _claim(stage: str, trigger: str) -> bool:
             (stage, d, trigger, _now(), _now(), trigger, _now(), _now(), trigger),
         )
         con.commit()
-        return cur.rowcount > 0
+        return d if cur.rowcount > 0 else None
     except Exception as e:  # noqa: BLE001
         logger.warning("抢占 %s 失败：%s", stage, e)
         _release(stage)
-        return False
+        return None
     finally:
         con.close()
 
 
-def _heartbeat(stage: str, pid: int | None) -> None:
+def _heartbeat(stage: str, pid: int | None, day: str | None = None) -> None:
     con = _conn(timeout=15)
     try:
         con.execute(
             "UPDATE fund_pipeline_runs SET heartbeat_at=?,pid=? "
             "WHERE stage=? AND run_date=? AND status='running'",
-            (_now(), pid, stage, _today()),
+            (_now(), pid, stage, day or _today()),
         )
         con.commit()
     except Exception as e:  # noqa: BLE001
@@ -537,9 +546,9 @@ def _release(stage: str) -> None:
 
 
 def _finish(stage: str, ok: bool, detail: str, rows: int | None,
-            error: str, t0: float) -> None:
+            error: str, t0: float, day: str | None = None) -> None:
     dur = round(time.time() - t0, 1)
-    d = _today()
+    d = day or _today()
     con = _conn()
     try:
         con.execute(
@@ -749,22 +758,23 @@ def run_stage(key: str, force: bool = False, trigger: str = "manual",
             return {"ok": True, "skipped": True,
                     "reason": f"今天 {st['hour']:02d}:{st['minute']:02d} 之后已成功，跳过"}
 
-    if not _claim(key, trigger):
+    run_day = _claim(key, trigger)
+    if not run_day:
         return {"ok": False, "error": "该环节正在运行（或抢占失败）"}
 
     def _job():
         t0 = time.time()
         script = SCRIPTS / st["script"]
         if not script.exists():
-            _finish(key, False, "", None, f"脚本不存在：{script}", t0)
+            _finish(key, False, "", None, f"脚本不存在：{script}", t0, run_day)
             return
         try:
             extra = _build_args(st)
         except Exception as e:  # noqa: BLE001
-            _finish(key, False, "", None, f"构建参数失败：{e!r}", t0)
+            _finish(key, False, "", None, f"构建参数失败：{e!r}", t0, run_day)
             return
         if extra is None:
-            _finish(key, True, "本报告期已抓取，跳过", 0, "", t0)
+            _finish(key, True, "本报告期已抓取，跳过", 0, "", t0, run_day)
             logger.info("基金管道 %s 跳过：本报告期数据已存在", key)
             return
         args = [sys.executable, str(script)] + list(extra)
@@ -792,7 +802,7 @@ def run_stage(key: str, force: bool = False, trigger: str = "manual",
                     p.wait(timeout=30)
                     break
                 if now - last_hb >= _HEARTBEAT_SEC:
-                    _heartbeat(key, p.pid)
+                    _heartbeat(key, p.pid, run_day)
                     last_hb = now
                 time.sleep(2)
             tmp.seek(0, os.SEEK_END)
@@ -801,7 +811,7 @@ def run_stage(key: str, force: bool = False, trigger: str = "manual",
             out = tmp.read().decode("utf-8", "replace")
             tail = "\n".join(out.strip().splitlines()[-_DETAIL_LINES:])
             if timed_out:
-                _finish(key, False, tail, _parse_rows(out), f"超时 {timeout}s", t0)
+                _finish(key, False, tail, _parse_rows(out), f"超时 {timeout}s", t0, run_day)
                 logger.warning("基金管道 %s 超时 %ss，已终止", key, timeout)
             else:
                 ok = p.returncode == 0
@@ -815,18 +825,18 @@ def run_stage(key: str, force: bool = False, trigger: str = "manual",
                     if not passed:
                         ok = False
                         err = f"数据未就绪：{why}"
-                _finish(key, ok, tail, _parse_rows(out), err, t0)
+                _finish(key, ok, tail, _parse_rows(out), err, t0, run_day)
                 logger.info("基金管道 %s %s，%.1fs%s", key, "完成" if ok else "失败",
                             time.time() - t0, f"（{err}）" if err else "")
         except Exception as e:  # noqa: BLE001
-            _finish(key, False, "", None, repr(e)[:800], t0)
+            _finish(key, False, "", None, repr(e)[:800], t0, run_day)
             logger.warning("基金管道 %s 异常：%r", key, e)
         finally:
             tmp.close()
 
     if wait:
         _job()
-        return {"ok": True, "stage": key, "done": True, "result": _today_run(key)}
+        return {"ok": True, "stage": key, "done": True, "result": _day_run(key, run_day)}
     threading.Thread(target=_job, name=f"fund-{key}", daemon=True).start()
     return {"ok": True, "stage": key, "started": True}
 
@@ -1028,22 +1038,27 @@ def _behind_schedule(st: dict) -> bool:
     return False
 
 
-def _should_run_today(st: dict, states: dict[str, dict]) -> bool:
-    """今天是否该跑这个环节（只看日历/上游，不看是否已跑）。"""
+def _should_run_today(st: dict, states: dict[str, dict],
+                      day: date | None = None) -> bool:
+    """这一天是否该跑这个环节（只看日历/上游，不看是否已跑）。
+
+    day 默认今天；跨日补跑（_catch_up_prev_day）会传昨天做同一套判定。
+    """
+    d = day or date.today()
     # every_day：与行情无关的估值类环节（持仓补齐 / 行业穿透），周末节假日照跑。
     if st.get("every_day"):
         return True
     if st["kind"] == "collect":
         on = st.get("on", "daily")
-        if on == "disclosure" and not _in_disclosure_window():
+        if on == "disclosure" and not _in_disclosure_window(d):
             return _behind_schedule(st)
-        if on == "daily" and not _is_trading_day():
+        if on == "daily" and not _is_trading_day(d):
             return False
         return True
     # 派生环节默认「上游变了才跑」；但显式声明 on=daily 的（如持仓穿透，
     # 其结构可信度按天衰减）必须每天重算，否则估计值会僵在披露日。
     if st.get("on") == "daily":
-        return _is_trading_day()
+        return _is_trading_day(d)
     return _derived_due(st, states)
 
 
@@ -1125,6 +1140,59 @@ def tick() -> list[str]:
                 started.append(key)
         except Exception as e:  # noqa: BLE001
             logger.warning("触发 %s 失败：%r", key, e)
+    # 跨日补齐：上一自然日到点该跑却没成功的环节（夜间休眠/停机跨过槽位）
+    try:
+        started += _catch_up_prev_day(states, skip=set(started))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("昨日补跑扫描异常：%r", e)
+    return started
+
+
+def _catch_up_prev_day(states: dict[str, dict] | None = None,
+                       skip: set[str] | None = None) -> list[str]:
+    """上一自然日到点应跑却未成功的环节，醒来后立刻补跑（记录落在今天）。
+
+    为什么需要（2027-01-01 实测）：Mac 23:17 Idle Sleep 冻结容器，23:20 的
+    fof_check、23:30 的 fof_diagnosis 还没到点就跨日了；醒来后 tick 只看今天
+    （槽位未到），昨天欠的环节永远不会再跑，23:50 日终核对只能判失败。
+    按同一套 due 判定对昨天重算：昨天该跑、却没有「槽位后 ok」的，今天立刻以
+    trigger='catchup' 补跑；attempts 照常计数（最多 _MAX_ATTEMPTS）。
+    人工今天已补过的（今天有 ok / running 记录）不再重复。
+    """
+    yday = date.today() - timedelta(days=1)
+    ystr = yday.isoformat()
+    states = states if states is not None else _load_states()
+    started: list[str] = []
+    skip = skip or set()
+    for st in STAGES:
+        key = st["key"]
+        if key in skip:
+            continue
+        prev_y = _day_run(key, ystr)
+        if _done_after_slot(prev_y, st["hour"], st["minute"], day=ystr):
+            continue
+        try:
+            if not _should_run_today(st, states, yday):
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        prev_t = _today_run(key)
+        if prev_t:
+            if prev_t["status"] in ("ok", "running"):
+                continue
+            if prev_t["status"] == "fail":
+                if (prev_t.get("attempts") or 1) >= _MAX_ATTEMPTS:
+                    continue
+                if not _retry_due(prev_t):
+                    continue
+        if _upstream_busy(st):
+            continue
+        try:
+            r = run_stage(key, force=True, trigger="catchup")
+            if r.get("started"):
+                started.append(key)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("补跑昨日 %s 失败：%r", key, e)
     return started
 
 

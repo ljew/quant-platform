@@ -294,3 +294,77 @@ def test_derived_not_due_when_downstream_newer(db):
     con.commit()
     con.close()
     assert fs._derived_due({"key": "nav_import", "depends": ["nav"]}, fs._load_states()) is False
+
+# ------------------------------------------------------------------ 跨日补跑 / 跨零点归属
+def _yesterday() -> str:
+    return (datetime.now().date() - timedelta(days=1)).isoformat()
+
+
+def test_claim_returns_run_date_and_finish_uses_it(db):
+    """跨零点收尾：_claim 定死的 run_date 要贯穿 heartbeat/_finish，不能按此刻 _today() 写错行。"""
+    run_day = fs._claim("penetration", "manual")
+    assert run_day == fs._today()
+    assert fs._claim("penetration", "manual") is None      # 同进程重复抢占被拒
+    # 模拟跨零点：把刚认领的记录挪到昨天，再以 run_day 收尾
+    con = sqlite3.connect(str(db))
+    con.execute("UPDATE fund_pipeline_runs SET run_date=? WHERE stage='penetration'",
+                (_yesterday(),))
+    con.commit()
+    con.close()
+    fs._running.discard("penetration")
+    fs._finish("penetration", True, "ok", 1, "", 0.0, day=_yesterday())
+    y = fs._day_run("penetration", _yesterday())
+    assert y and y["status"] == "ok"
+    assert fs._today_run("penetration") is None
+
+
+def test_catch_up_prev_day_runs_missed_stage(db, monkeypatch):
+    st = _stage(key="fof_check", every_day=True)
+    _patch_single_stage(monkeypatch, st)
+    called = []
+    _patch_run_stage(monkeypatch, called)
+    got = fs._catch_up_prev_day({})
+    assert ("fof_check", "catchup") in called and got == ["fof_check"]
+
+
+def test_catch_up_prev_day_skips_done_yesterday(db, monkeypatch):
+    st = _stage(key="fof_check", hour=23, minute=20, every_day=True)
+    _patch_single_stage(monkeypatch, st)
+    called = []
+    _patch_run_stage(monkeypatch, called)
+    fin = f"{_yesterday()}T23:25:00"
+    con = sqlite3.connect(str(db))
+    con.execute(
+        "INSERT INTO fund_pipeline_runs(stage,run_date,status,trigger,started_at,"
+        "finished_at,attempts) VALUES (?,?,?,?,?,?,1)",
+        ("fof_check", _yesterday(), "ok", "schedule", f"{_yesterday()}T23:20:01", fin),
+    )
+    con.commit()
+    con.close()
+    assert fs._catch_up_prev_day({}) == [] and not called
+
+
+def test_catch_up_prev_day_skips_when_today_ok_or_exhausted(db, monkeypatch):
+    st = _stage(key="penetration", every_day=True)
+    _patch_single_stage(monkeypatch, st)
+    called = []
+    _patch_run_stage(monkeypatch, called)
+    _put_run(status="ok")                       # 今天已 ok
+    assert fs._catch_up_prev_day({}) == []
+    _put_run(status="fail", attempts=fs._MAX_ATTEMPTS)   # 今天次数用尽
+    assert fs._catch_up_prev_day({}) == []
+    assert not called
+
+
+def test_finish_updates_state_for_cross_midnight_run(db):
+    run_day = fs._claim("fof_check", "catchup")
+    assert run_day
+    con = sqlite3.connect(str(db))
+    con.execute("UPDATE fund_pipeline_runs SET run_date=? WHERE stage='fof_check'",
+                (_yesterday(),))
+    con.commit()
+    con.close()
+    fs._running.discard("fof_check")
+    fs._finish("fof_check", False, "tail", None, "boom", 0.0, day=_yesterday())
+    row = fs._day_run("fof_check", _yesterday())
+    assert row and row["status"] == "fail" and row["error"] == "boom"
