@@ -59,6 +59,10 @@ services:
       - QUANT_DB_PATH=/dbdata/quant_dev.db
       - QUANT_DB=/dbdata/quant_dev.db
       - QUANT_DUCKDB_PATH=/dbdata/quant.duckdb
+      # P3 读路径切换（2026-12-25）：/dbdata/quant.duckdb 已换成新数据中心的兼容视图库
+      # （视图直读 ~/quant-data/lake parquet，见 quant-data/app/scripts/build_compat.py）。
+      # 置 1 后 duckdb_sync.sync_all 拒绝旧 SQLite→DuckDB 搬运，避免覆盖视图库。
+      - QUANT_DUCKDB_COMPAT=1
       - QUANT_FRONTEND_DIR=/frontend
       - QUANT_TUSHARE_TOKEN=${QUANT_TUSHARE_TOKEN:-}
       - QUANT_DATA_SCHEDULE=1
@@ -78,6 +82,14 @@ services:
     volumes:
       # 库文件单独一个 volume（VM 内 ext4），详见上面 QUANT_DATABASE_URL 的注释。
       - quant-db:/dbdata
+      # 新数据中心只读挂载（P3，2026-12-25）：/dbdata/quant.duckdb 兼容视图库里的视图
+      # 直接 read_parquet('/Users/happyljew/quant-data/lake/...')，宿主/容器同路径。
+      # 2026-12-29：只挂 lake 子目录。整目录挂载会让 Docker virtiofs 持有 control.db-wal 句柄，
+      # 触发宿主机 SQLite「database is locked」，调度器心跳/写入失败。
+      - /Users/happyljew/quant-data/lake:/Users/happyljew/quant-data/lake:ro
+      # 2026-12-30：脚本目录单独只读挂载（不恢复整目录，避免再次持有 control.db-wal）。
+      # 容器内 worker（legacy_sqlite_worker / legacy_biz_daemon / legacy_*_worker）按宿主同路径调用。
+      - /Users/happyljew/quant-data/app/scripts:/Users/happyljew/quant-data/app/scripts:ro
       # ./data 继续 bind：parquet/csv/reports/backups/wechat 这些要能直接在
       # 宿主机看和清理，而且它们不是 SQLite，不受 WAL 那个问题影响。
       - ./data:/data
