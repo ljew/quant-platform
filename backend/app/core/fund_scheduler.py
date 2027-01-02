@@ -144,7 +144,9 @@ STAGES: list[dict] = [
     {
         "key": "holdings", "label": "基金持仓", "kind": "collect",
         "script": "fetch_fund_holdings.py", "args": [],   # 参数由 _holdings_args 动态生成
-        "hour": 20, "minute": 10, "timeout": 7200,
+        # 18:30 起跑：披露期一次全量 ~12200 只，慢时 1 只/秒需 3.4h，20:10 起跑
+        # 会顶到 23:30 才完、下游全链跨日；提前 + 放宽超时到 5h（中断后续传）。
+        "hour": 18, "minute": 30, "timeout": 18000,
         "desc": "Tushare 逐基金持仓明细 → holdings_{报告期}.csv（按披露期分文件，新期次才全量）",
         "on": "disclosure",
     },
@@ -680,10 +682,14 @@ def _latest_period(d: date | None = None) -> str:
         (date(d.year, 4, 30), f"{d.year}0331"),
         (date(d.year, 8, 31), f"{d.year}0630"),
         (date(d.year, 10, 31), f"{d.year}0930"),
-        (date(d.year - 1, 4, 30), f"{d.year - 1}1231"),
+        # 年报（次年 4/30 前披露完）对应的是「上一年的 1231」期。
+        # 原来写成 date(d.year - 1, 4, 30) → 每年 1 月 1 日就误判 20261231 已披露完，
+        # 2027-01-01 正是因此触发了对未披露年报期的全量抓取（12204 只跑 3.4h 超时）。
+        (date(d.year, 4, 30), f"{d.year - 1}1231"),
     ]
     ok = [p for dl, p in cands if dl <= d]
-    return max(ok) if ok else f"{d.year - 1}1231"
+    # 1 月~4 月下旬空窗期：年报还没披露完，最新已披露完的是上一年三季报。
+    return max(ok) if ok else f"{d.year - 1}0930"
 
 
 def _holdings_args() -> list[str] | None:
@@ -696,10 +702,14 @@ def _holdings_args() -> list[str] | None:
     period = _latest_period()
     out = f"holdings_{period}.csv"
     path = Path(os.getenv("QUANT_HOLDINGS_DIR", "/data/holdings")) / out
-    if path.exists() and path.stat().st_size > 1_000_000:
-        return None      # 该期已抓过，本环节今天无事可做
-    return ["--since", f"{period[:4]}0101", "--until", "29991231",
-            "--out", out, "--reset-done"]
+    # 完成判定用脚本写出的 .done 标记：只看「文件 >1MB」会把超时中断的残缺文件
+    # （2027-01-01 只抓了 6800/12204 只、38MB）误判成已完成，之后永远不再补。
+    if path.with_suffix(".done").exists():
+        return None      # 该期已抓完
+    # 只抓当期（since=until=period），避免把全年各期重复写进同一份期次文件；
+    # 进度文件按 --out 隔离，脚本自动断点续传，因此不再传 --reset-done
+    # （旧逻辑每次清空 done → 每次重跑从头开始并重复 append）。
+    return ["--since", period, "--until", period, "--out", out]
 
 
 def _csrc_args() -> list[str]:

@@ -69,6 +69,7 @@ RAW = DATA / "holdings_raw.csv"
 PROGRESS = DATA / "progress.json"
 LOG = DATA / "fetch.log"
 LOCK = DATA / "fetch.lock"
+DONE = RAW.with_suffix(".done")     # 完成标记：调度器只认它，不按文件大小猜
 
 # 抓取窗口：Tushare fund_portfolio 单次返回该基金全部报告期，
 # 这里只是把不需要的期次过滤掉，减少 CSV 体积。
@@ -163,7 +164,7 @@ def acquire_lock() -> None:
 
 
 def main() -> None:
-    global RAW, PROGRESS, LOCK, SINCE, UNTIL
+    global RAW, PROGRESS, LOCK, DONE, SINCE, UNTIL
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="本次最多拉多少只（0=全量）")
@@ -181,12 +182,19 @@ def main() -> None:
         # 进度/锁按输出文件隔离，否则补抓会篡改主进度
         PROGRESS = RAW.with_suffix(".progress.json")
         LOCK = RAW.with_suffix(".lock")
+        DONE = RAW.with_suffix(".done")
 
     DATA.mkdir(parents=True, exist_ok=True)
     codes = fund_codes()
     done, failed = load_progress()
     if args.reset_done:
         done = set()
+        # 重拉前先备份旧明细，避免 append 出重复行（2027-01-01 曾在 20261231 期
+        # 文件里写出 61 万行全年各期重复数据）。
+        if RAW.exists() and RAW.stat().st_size > 64:
+            bak = RAW.with_name(RAW.name + f".bak_{datetime.now():%Y%m%d%H%M%S}")
+            RAW.replace(bak)
+            log(f"--reset-done：旧明细已备份到 {bak.name}")
 
     if args.status:
         n_rows = sum(1 for _ in open(RAW, encoding="utf-8")) - 1 if RAW.exists() else 0
@@ -257,6 +265,12 @@ def main() -> None:
         fout.close()
         save_progress(done, failed)
         LOCK.unlink(missing_ok=True)
+        # 全部基金都有结论且无失败 → 写完成标记供调度器判定
+        if not failed and len(done) >= len(codes):
+            DONE.write_text(json.dumps({
+                "period": f"{SINCE}~{UNTIL}", "codes": len(codes), "done": len(done),
+                "finished_at": datetime.now().isoformat(timespec="seconds"),
+            }, ensure_ascii=False), encoding="utf-8")
         log(f"结束：本次 {n_ok} 只 / {n_rows} 行，累计完成 {len(done)}/{len(codes)}，失败 {len(failed)}")
 
 
