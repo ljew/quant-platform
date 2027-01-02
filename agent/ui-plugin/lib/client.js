@@ -231,7 +231,36 @@ window.__ModuleLoader__.load({
 			return best ? ROLES.find((r) => r.key === best) || null : null;
 		}
 
-		function RoleDock({ uiWorkspace }) {
+		// Quant Desk V11. Acknowledge only the session request, never a model result.
+        const deskRequests = new Set()
+        function bindDesk(uw) {
+            if (window.parent === window || typeof uw?.startSession !== "function") return
+            const origin = window.location.origin
+            const send = (state,id) => window.parent.postMessage({type:"quant-dsh-v11",state,id},origin)
+            function receive(ev) {
+                if(ev.origin!==origin || ev.source!==window.parent) return
+                const d=ev.data
+                if(!d || d.type!=="quant-dsh-v11")return
+                if(d.action==="probe"){send("ready");return}
+                if(d.action!=="draft" || !["news","factor","data-eng"].includes(d.role)
+                    || typeof d.id!=="string" || !/^[a-z0-9-]{8,60}$/i.test(d.id)
+                    || typeof d.prompt!=="string" || !d.prompt.startsWith("【Quant 只读复核】")
+                    || d.prompt.length>1000 || deskRequests.has(d.id))return
+                deskRequests.add(d.id)
+                if(deskRequests.size>100)deskRequests.delete(deskRequests.values().next().value)
+                const composer=document.querySelector("[data-composer-input]")
+                if(composer?.innerText?.trim()){send("busy",d.id);return}
+                Promise.resolve().then(()=>uw.startSession(undefined,{
+                    agentPreset:d.role,prompt:d.prompt,clearPreviousDraft:false
+                })).then(()=>send("accepted",d.id),()=>send("failed",d.id))
+            }
+            window.addEventListener("message",receive)
+            send("ready")
+            return ()=>window.removeEventListener("message",receive)
+        }
+
+        function RoleDock({ uiWorkspace }) {
+            react.useEffect(()=>bindDesk(uiWorkspace),[uiWorkspace])
 			const [picked, setPicked] = react.useState(null);
 			const [note, setNote] = react.useState("");
 			// 8 个角色默认收起：默认形态是「给第一句」（见下面 head 的注释）
