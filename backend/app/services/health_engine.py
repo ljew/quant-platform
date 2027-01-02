@@ -121,8 +121,19 @@ def _component_snapshot(db, params) -> tuple[float, str]:
                    .order_by(IndexMembership.trade_date.desc()).limit(1)).scalar()
     if not d:
         return -1.0, "无数据"
-    this_month = date.today().replace(day=1).isoformat()
-    ok = 1.0 if d.isoformat() >= this_month else 0.0
+    today = date.today()
+    first = today.replace(day=1)
+    # 当月还没有交易日（月初/长假，如 1-1~1-3 元旦）时，最新快照仍是上月属正常，
+    # 用上月作为基准；否则每月头几天必误报 warn（2027-01-02 踩到）。
+    base = first.isoformat()
+    try:
+        from app.core.trading_calendar import is_trading_day
+        if not any(is_trading_day(first + timedelta(days=i)) for i in range(0, today.day)):
+            base = (first - timedelta(days=1)).replace(day=1).isoformat()
+    except Exception:  # noqa: BLE001
+        if all((first + timedelta(days=i)).weekday() >= 5 for i in range(0, today.day)):
+            base = (first - timedelta(days=1)).replace(day=1).isoformat()
+    ok = 1.0 if d.isoformat() >= base else 0.0
     return ok, f"{d}（当月 {'已更新' if ok else '未更新'}）"
 
 
@@ -252,26 +263,46 @@ def run_rules(db=None) -> dict:
 
         # —— apply 层内置系统检查（不可参数化）——
         sys_checks = []
-        try:
-            from app.services import duckdb_store
-            a = db.execute(select(func.count()).select_from(KlineDaily)).scalar() or 0
-            b = duckdb_store.count("kline_daily")
-            sys_checks.append({"name": "DuckDB 同步一致性",
-                               "status": "ok" if a == b else "error",
-                               "value": "一致" if a == b else f"差异 sqlite={a} duckdb={b}",
-                               "expect": "一致", "metric": "builtin", "level": "error"})
-        except Exception as e:  # noqa: BLE001
-            sys_checks.append({"name": "DuckDB 同步一致性", "status": "warn",
-                               "value": f"检查异常: {str(e)[:60]}", "expect": "一致",
+        compat = os.getenv("QUANT_DUCKDB_COMPAT") == "1"
+        # P3（2026-12-25）读路径切到新数据中心兼容视图库后，DuckDB 不再是 SQLite 镜像，
+        # 行数一致性不再是不变量（与 data_health.py 同口径）；模拟盘线程也已迁出到
+        # legacy_biz_daemon（daily_biz_daemon 保活），本进程 paper_scheduler 不起是有意为之。
+        if compat:
+            sys_checks.append({"name": "DuckDB 同步一致性", "status": "ok",
+                               "value": "新数据中心托管（兼容视图库）", "expect": "托管",
+                               "metric": "builtin", "level": "error"})
+        else:
+            try:
+                from app.services import duckdb_store
+                a = db.execute(select(func.count()).select_from(KlineDaily)).scalar() or 0
+                b = duckdb_store.count("kline_daily")
+                sys_checks.append({"name": "DuckDB 同步一致性",
+                                   "status": "ok" if a == b else "error",
+                                   "value": "一致" if a == b else f"差异 sqlite={a} duckdb={b}",
+                                   "expect": "一致", "metric": "builtin", "level": "error"})
+            except Exception as e:  # noqa: BLE001
+                sys_checks.append({"name": "DuckDB 同步一致性", "status": "warn",
+                                   "value": f"检查异常: {str(e)[:60]}", "expect": "一致",
+                                   "metric": "builtin", "level": "warn"})
+        alive = False
+        if compat:
+            try:
+                from app.core import biz_runtime
+                alive = biz_runtime.thread_alive("paper-scheduler")
+            except Exception:  # noqa: BLE001
+                alive = False
+            sys_checks.append({"name": "模拟盘调度器", "status": "ok" if alive else "warn",
+                               "value": "存活（legacy_biz_daemon）" if alive else "未运行（daemon 无 paper-scheduler 心跳）",
+                               "expect": "存活", "metric": "builtin", "level": "warn"})
+        else:
+            try:
+                from app.core.engine import paper_scheduler
+                alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
+            except Exception:  # noqa: BLE001
+                alive = False
+            sys_checks.append({"name": "模拟盘调度器", "status": "ok" if alive else "warn",
+                               "value": "存活" if alive else "未运行", "expect": "存活",
                                "metric": "builtin", "level": "warn"})
-        try:
-            from app.core.engine import paper_scheduler
-            alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
-        except Exception:  # noqa: BLE001
-            alive = False
-        sys_checks.append({"name": "模拟盘调度器", "status": "ok" if alive else "warn",
-                           "value": "存活" if alive else "未运行", "expect": "存活",
-                           "metric": "builtin", "level": "warn"})
         layers["apply"]["checks"].extend(sys_checks)
         layers["apply"]["_w"] += len(sys_checks)
         layers["apply"]["_s"] += sum(1 for c in sys_checks if c["status"] == "ok")

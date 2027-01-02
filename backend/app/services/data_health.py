@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select, func
 
@@ -218,7 +218,18 @@ def health_report(db=None) -> dict:
         process_checks.append(_mk("因子覆盖率", fa_rows >= 1000, f"{fa_rows:,} 行", "≥1,000"))
 
         mem_latest, mem_days = _latest_date(db, IndexMembership.trade_date)
-        this_month = date.today().replace(day=1).isoformat()
+        today = date.today()
+        _first = today.replace(day=1)
+        # 当月还没有交易日时（月初/长假，如 1-1~1-3 元旦），最新快照仍是上月属正常，
+        # 基准退回上月首日，否则每月头几天必误报（2027-01-02 踩到）。
+        _base = _first
+        try:
+            from app.core.trading_calendar import is_trading_day
+            if not any(is_trading_day(_first + timedelta(days=i)) for i in range(0, today.day)):
+                _base = (_first - timedelta(days=1)).replace(day=1)
+        except Exception:  # noqa: BLE001
+            pass
+        this_month = _base.isoformat()
         # mem_latest 在脏值情况下是一句说明而不是日期，不能直接比大小
         # （中文码点比数字大，'脏值…' >= '2026-11-01' 会意外判成 True）
         process_checks.append(_mk("成分快照月更",
@@ -274,12 +285,20 @@ def health_report(db=None) -> dict:
                                     "一致" if not mismatch else f"差异:{','.join(mismatch)}", "一致"))
 
         paper_alive = False
+        paper_note = ""
         try:
-            from app.core.engine import paper_scheduler
-            paper_alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
+            if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
+                # 模拟盘线程已迁出到 legacy_biz_daemon（新中心 daily_biz_daemon 保活）
+                from app.core import biz_runtime
+                paper_alive = biz_runtime.thread_alive("paper-scheduler")
+                paper_note = "（legacy_biz_daemon）" if paper_alive else ""
+            else:
+                from app.core.engine import paper_scheduler
+                paper_alive = bool(paper_scheduler._thread and paper_scheduler._thread.is_alive())
         except Exception:  # noqa: BLE001
             pass
-        apply_checks.append(_mk("模拟盘调度器", paper_alive, "存活" if paper_alive else "未运行", "存活"))
+        apply_checks.append(_mk("模拟盘调度器", paper_alive,
+                                ("存活" + paper_note) if paper_alive else "未运行", "存活"))
 
         if os.getenv("QUANT_DUCKDB_COMPAT") == "1":
             # 二期第六批（2026-12-26）：旧 data_scheduler 已停用（兼容模式），数据管道由
